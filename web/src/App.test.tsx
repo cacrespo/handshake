@@ -63,28 +63,28 @@ describe('App Component', () => {
     await clearAll();
   });
 
-  it('renders the header title and Pintar Graffiti action button', () => {
+  it('renders the header title and Dejar mensaje action button', () => {
     render(<App />);
     expect(screen.getByText('Handshake')).toBeInTheDocument();
     expect(screen.getByText('Space-Time Conexions')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Pintar Graffiti/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Dejar mensaje/i })).toBeInTheDocument();
   });
 
-  it('opens and closes the composer modal when clicking Pintar Graffiti and cancel', () => {
+  it('opens and closes the composer modal when clicking Dejar mensaje and cancel', () => {
     render(<App />);
 
-    const openBtn = screen.getByRole('button', { name: /Pintar Graffiti/i });
+    const openBtn = screen.getByRole('button', { name: /Dejar mensaje/i });
     fireEvent.click(openBtn);
 
     // Composer modal textarea should now be in the document
-    const textarea = screen.getByPlaceholderText(/Escribe el graffiti o huella/i);
+    const textarea = screen.getByPlaceholderText(/Escribe el mensaje que quedará anclado/i);
     expect(textarea).toBeInTheDocument();
 
     // Close the modal
     const cancelBtn = screen.getByRole('button', { name: /Cancelar/i });
     fireEvent.click(cancelBtn);
 
-    expect(screen.queryByPlaceholderText(/Escribe el graffiti o huella/i)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Escribe el mensaje que quedará anclado/i)).not.toBeInTheDocument();
   });
 
   it('renders the P2P live HUD with WebRTC peers, active geohash, and handshake-sync status', () => {
@@ -94,12 +94,12 @@ describe('App Component', () => {
     expect(screen.getByText(/Handshake-Sync:/i)).toBeInTheDocument();
   });
 
-  it('toggles seamlessly between 3D Globe view and 2D Map view', () => {
+  it('toggles seamlessly between Zero-Tile Offline Globe view and 2D Map view', () => {
     render(<App />);
 
-    // Initially in 3D Globe mode (fallback in jsdom)
+    // Initially in Zero-Tile Globe mode (fallback in jsdom)
     expect(screen.getByTestId('globe-view-fallback')).toBeInTheDocument();
-    expect(screen.getByText(/Visualización 3D Radio Garden/i)).toBeInTheDocument();
+    expect(screen.getByText(/Globo Ortográfico Offline/i)).toBeInTheDocument();
 
     // Click on "Mapa 2D" via the view mode switcher button title
     const map2dBtn = screen.getByTitle('Vista de Mapa 2D Local');
@@ -109,19 +109,199 @@ describe('App Component', () => {
     expect(screen.getByTestId('mock-map')).toBeInTheDocument();
     expect(screen.getByText(/Vista Globo 3D/i)).toBeInTheDocument();
 
-    // Click back on "Globo 3D" via view mode switcher button title
-    const globe3dBtn = screen.getByTitle('Vista Global 3D (Radio Garden / Radio Atlas)');
+    // Click back on "Globo" via the view mode switcher button title
+    const globe3dBtn = screen.getByTitle('Vista Global 3D (Zero-Tile Offline)');
     fireEvent.click(globe3dBtn);
 
     // Globe mode is restored
     expect(screen.getByTestId('globe-view-fallback')).toBeInTheDocument();
   });
 
+  it('switches cleanly between Liquid Glass and Matrix themes and dark/light schemes', () => {
+    const { container } = render(<App />);
+    const rootEl = container.querySelector('#root');
+    expect(rootEl).toHaveAttribute('data-theme', 'glass');
+    expect(rootEl).toHaveAttribute('data-scheme', 'dark');
+
+    const themeBtn = screen.getByRole('button', { name: /Cambiar tema Matrix o Glass/i });
+    fireEvent.click(themeBtn);
+    expect(rootEl).toHaveAttribute('data-theme', 'matrix');
+
+    const schemeBtn = screen.getByRole('button', { name: /Cambiar modo claro u oscuro/i });
+    fireEvent.click(schemeBtn);
+    expect(rootEl).toHaveAttribute('data-scheme', 'light');
+  });
+
+  it('filters messages interactively via the stream search bar', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await saveMessage({
+      version: "1.0",
+      header: {
+        type: "PUBLIC",
+        owner_pk: null,
+        author_pk: "pubkey_search_1",
+        parent_signature: null,
+        signature: "search_sig_1"
+      },
+      anchor: {
+        timestamp: now,
+        geohash: "69y7p2d",
+        proof: { type: "GPS", data: "-34.6037,-58.3816" }
+      },
+      content: { text: "Encuentro en el Obelisco" },
+      is_local: true
+    });
+    await saveMessage({
+      version: "1.0",
+      header: {
+        type: "PUBLIC",
+        owner_pk: null,
+        author_pk: "pubkey_search_2",
+        parent_signature: null,
+        signature: "search_sig_2"
+      },
+      anchor: {
+        timestamp: now,
+        geohash: "69y7p2d",
+        proof: { type: "GPS", data: "-34.6037,-58.3816" }
+      },
+      content: { text: "Café en Palermo" },
+      is_local: true
+    });
+
+    render(<App />);
+    expect(await screen.findByText('"Encuentro en el Obelisco"')).toBeInTheDocument();
+    expect(await screen.findByText('"Café en Palermo"')).toBeInTheDocument();
+
+    const searchInput = screen.getByLabelText(/Buscar mensajes/i);
+    fireEvent.change(searchInput, { target: { value: 'Obelisco' } });
+
+    expect(screen.getByText('"Encuentro en el Obelisco"')).toBeInTheDocument();
+    expect(screen.queryByText('"Café en Palermo"')).not.toBeInTheDocument();
+  });
+
+  it('filters messages strictly by selected geohash level prefix when toggling cell scope', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await saveMessage({
+      version: "1.0",
+      header: {
+        type: "PUBLIC",
+        owner_pk: null,
+        author_pk: "pubkey_ba",
+        parent_signature: null,
+        signature: "scope_sig_ba"
+      },
+      anchor: {
+        timestamp: now,
+        geohash: "69y7p2d",
+        proof: { type: "GPS", data: "-34.6037,-58.3816" }
+      },
+      content: { text: "Mensaje en Buenos Aires" },
+      is_local: true
+    });
+    await saveMessage({
+      version: "1.0",
+      header: {
+        type: "PUBLIC",
+        owner_pk: null,
+        author_pk: "pubkey_ny",
+        parent_signature: null,
+        signature: "scope_sig_ny"
+      },
+      anchor: {
+        timestamp: now,
+        geohash: "dr5regw",
+        proof: { type: "GPS", data: "40.7128,-74.0060" }
+      },
+      content: { text: "Mensaje en Nueva York" },
+      is_local: true
+    });
+
+    render(<App />);
+    expect(await screen.findByText('"Mensaje en Buenos Aires"')).toBeInTheDocument();
+    expect(await screen.findByText('"Mensaje en Nueva York"')).toBeInTheDocument();
+
+    // Activate strict cell prefix filter (default coords are Buenos Aires -> #69y7p)
+    const scopeBtn = screen.getByRole('button', { name: /Todo \+ Celda/i });
+    fireEvent.click(scopeBtn);
+
+    expect(screen.getByText('"Mensaje en Buenos Aires"')).toBeInTheDocument();
+    expect(screen.queryByText('"Mensaje en Nueva York"')).not.toBeInTheDocument();
+
+    // Teleport to New York (#dr5re) -> now NY message appears and BA message is filtered out
+    const teleportInput = screen.getByLabelText(/Teletransportar a geohash/i);
+    fireEvent.change(teleportInput, { target: { value: '#dr5re' } });
+    fireEvent.submit(teleportInput.closest('form')!);
+
+    expect(await screen.findByText('"Mensaje en Nueva York"')).toBeInTheDocument();
+    expect(screen.queryByText('"Mensaje en Buenos Aires"')).not.toBeInTheDocument();
+  });
+
+  it('filters messages by 12-month & year selector and reveals all epochs with Mostrar todo', async () => {
+    const currentYear = new Date().getFullYear();
+    const janTs = Math.floor(new Date(currentYear, 0, 15, 12, 0, 0).getTime() / 1000);
+    const julPrevYearTs = Math.floor(new Date(currentYear - 1, 6, 10, 12, 0, 0).getTime() / 1000);
+
+    await saveMessage({
+      version: "1.0",
+      header: {
+        type: "PUBLIC",
+        owner_pk: null,
+        author_pk: "pubkey_jan",
+        parent_signature: null,
+        signature: "time_sig_jan"
+      },
+      anchor: {
+        timestamp: janTs,
+        geohash: "69y7p2d",
+        proof: { type: "GPS", data: "-34.6037,-58.3816" }
+      },
+      content: { text: "Huella de Enero actual" },
+      is_local: true
+    });
+
+    await saveMessage({
+      version: "1.0",
+      header: {
+        type: "PUBLIC",
+        owner_pk: null,
+        author_pk: "pubkey_prev",
+        parent_signature: null,
+        signature: "time_sig_prev"
+      },
+      anchor: {
+        timestamp: julPrevYearTs,
+        geohash: "69y7p2d",
+        proof: { type: "GPS", data: "-34.6037,-58.3816" }
+      },
+      content: { text: "Huella de Julio año pasado" },
+      is_local: true
+    });
+
+    render(<App />);
+
+    // Select January of current year -> only Jan message visible
+    fireEvent.click(screen.getByRole('button', { name: 'Ene' }));
+    expect(await screen.findByText('"Huella de Enero actual"')).toBeInTheDocument();
+    expect(screen.queryByText('"Huella de Julio año pasado"')).not.toBeInTheDocument();
+
+    // Step to previous year and click Jul -> only previous July message visible
+    fireEvent.click(screen.getByRole('button', { name: /Año anterior/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Jul' }));
+    expect(await screen.findByText('"Huella de Julio año pasado"')).toBeInTheDocument();
+    expect(screen.queryByText('"Huella de Enero actual"')).not.toBeInTheDocument();
+
+    // Click "Mostrar todo" -> both messages across different years appear
+    fireEvent.click(screen.getByRole('button', { name: /Mostrar todo/i }));
+    expect(await screen.findByText('"Huella de Enero actual"')).toBeInTheDocument();
+    expect(await screen.findByText('"Huella de Julio año pasado"')).toBeInTheDocument();
+  });
+
   it('supports sovereign location selection in composer modal', () => {
     render(<App />);
 
     // Open composer
-    const openBtn = screen.getByRole('button', { name: /Pintar Graffiti/i });
+    const openBtn = screen.getByRole('button', { name: /Dejar mensaje/i });
     fireEvent.click(openBtn);
 
     // Verify sovereign location selector

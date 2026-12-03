@@ -6,10 +6,12 @@ import {
   Folder, RefreshCw, Upload, Download, MapPin,
   Clock, Send, Layers, Moon, Sun, Globe, Satellite,
   Settings, Plus, X, Copy, Check, Shield, HardDrive, Terminal, MessageSquarePlus,
-  Radio, Activity, Navigation
+  Radio, Navigation, Search, MessageSquare, ChevronLeft, ChevronRight
 } from "lucide-react";
 import "./App.css";
 import GlobeView, { type GlobeMarker } from "./GlobeView";
+import { getGeohashCoverage } from "./globe/globeMath";
+import type { AppThemeMode, ColorSchemeMode } from "./theme";
 
 // Fix Leaflet marker icons in Vite/React
 delete (L.Icon.Default.prototype as any)._getIconUrl;
@@ -184,6 +186,27 @@ export default function App() {
   const [coords, setCoords] = useState<[number, number]>([-34.6037, -58.3816]);
   const [gpsCoords, setGpsCoords] = useState<[number, number] | null>(null);
   const [viewMode, setViewMode] = useState<"globe" | "map">("globe");
+  const [globePrecision, setGlobePrecision] = useState<number>(5);
+  const [appTheme, setAppTheme] = useState<AppThemeMode>(() => {
+    const saved = localStorage.getItem("handshake_theme");
+    return saved === "matrix" ? "matrix" : "glass";
+  });
+  const [colorScheme, setColorScheme] = useState<ColorSchemeMode>(() => {
+    const saved = localStorage.getItem("handshake_scheme");
+    return saved === "light" ? "light" : "dark";
+  });
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [mobilePane, setMobilePane] = useState<"messages" | "globe">("messages");
+  const [spatialScope, setSpatialScope] = useState<"all" | "cell">("all");
+  const [savedPlaces, setSavedPlaces] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("handshake_saved_places");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
   const [composerLocationMode, setComposerLocationMode] = useState<"parent" | "gps" | "picked">("picked");
   const [geohash, setGeohash] = useState<string>("");
   const [publicKey, setPublicKey] = useState<string>("");
@@ -194,41 +217,46 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [wsStatus, setWsStatus] = useState<"connected" | "disconnected" | "connecting">("disconnected");
   const [connectedPeers, setConnectedPeers] = useState<PeerInfo[]>([]);
-  const [dayOffset, setDayOffset] = useState<number>(0);
+  const nowInit = new Date();
+  const [selectedYear, setSelectedYear] = useState<number>(nowInit.getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState<number>(nowInit.getMonth());
   const [mapStyle, setMapStyle] = useState<MapStyle>("clean_light");
   const [showStyleMenu, setShowStyleMenu] = useState<boolean>(false);
   const [writeTimeMode, setWriteTimeMode] = useState<"slider" | "now" | "custom">("slider");
   const [customWriteDate, setCustomWriteDate] = useState<string>("");
-  const [viewAllDays, setViewAllDays] = useState<boolean>(false);
+  const [viewAllTime, setViewAllTime] = useState<boolean>(false);
 
-  const getDayRange = (offset: number) => {
-    const d = new Date();
-    d.setDate(d.getDate() + offset);
-    const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0);
-    const end = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59);
+  const MONTH_SHORT_ES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+  const MONTH_LONG_ES = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+  ];
+
+  const getMonthRange = (year: number, month: number) => {
+    const start = new Date(year, month, 1, 0, 0, 0, 0);
+    const end = new Date(year, month + 1, 0, 23, 59, 59, 999);
     return {
       start: Math.floor(start.getTime() / 1000),
       end: Math.floor(end.getTime() / 1000)
     };
   };
 
-  const getSelectedDayText = (offset: number) => {
-    if (offset === 0) return "Hoy";
-    if (offset === -1) return "Ayer";
-    if (offset === 1) return "Mañana";
-    const d = new Date();
-    d.setDate(d.getDate() + offset);
-    return d.toLocaleDateString("es-AR", { weekday: 'long', day: 'numeric', month: 'long' });
-  };
+  const getSelectedEpochLabel = (year: number, month: number) =>
+    `${MONTH_LONG_ES[month]} ${year}`;
+
+  const getSelectedEpochCode = (year: number, month: number) =>
+    `${year}-${String(month + 1).padStart(2, "0")}`;
 
   const getTargetTimestamp = (): number => {
     if (writeTimeMode === "custom" && customWriteDate) {
       return Math.floor(new Date(customWriteDate).getTime() / 1000);
     }
-    if (writeTimeMode === "slider" && dayOffset !== 0) {
-      const d = new Date();
-      d.setDate(d.getDate() + dayOffset);
-      return Math.floor(d.getTime() / 1000);
+    if (writeTimeMode === "slider" && !viewAllTime) {
+      const now = new Date();
+      if (selectedYear !== now.getFullYear() || selectedMonth !== now.getMonth()) {
+        const d = new Date(selectedYear, selectedMonth, Math.min(now.getDate(), 28), now.getHours(), now.getMinutes(), now.getSeconds());
+        return Math.floor(d.getTime() / 1000);
+      }
     }
     return Math.floor(Date.now() / 1000);
   };
@@ -238,8 +266,11 @@ export default function App() {
       return new Date(customWriteDate).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" });
     }
     if (writeTimeMode === "slider") {
-      if (dayOffset === 0) return "Hoy (Ahora)";
-      return `${getSelectedDayText(dayOffset)} (${dayOffset > 0 ? `+${dayOffset}d` : `${dayOffset}d`})`;
+      const now = new Date();
+      if (viewAllTime || (selectedYear === now.getFullYear() && selectedMonth === now.getMonth())) {
+        return `Ahora (${MONTH_SHORT_ES[now.getMonth()]} ${now.getFullYear()})`;
+      }
+      return `${MONTH_SHORT_ES[selectedMonth]} ${selectedYear} (${getSelectedEpochCode(selectedYear, selectedMonth)})`;
     }
     return "Ahora (Tiempo Real)";
   };
@@ -884,9 +915,9 @@ export default function App() {
               type: "request_missing",
               signatures: missing
             }));
-            addLog(`[P2P] Requested ${missing.length} missing graffitis from peer ${peerId.substring(0, 8)}.`, "info");
+            addLog(`[P2P] Requested ${missing.length} missing messages from peer ${peerId.substring(0, 8)}.`, "info");
           } else {
-            addLog(`[P2P] Inventory matching: no missing graffitis from peer ${peerId.substring(0, 8)}.`, "info");
+            addLog(`[P2P] Inventory matching: no missing messages from peer ${peerId.substring(0, 8)}.`, "info");
           }
         } else if (data.type === "request_missing") {
           // Step 3: Deliver only requested messages
@@ -948,9 +979,9 @@ export default function App() {
           }
 
           if (addedCount > 0) {
-            addLog(`[P2P] Synced ${addedCount} new graffitis from peer!`, "success");
+            addLog(`[P2P] Synced ${addedCount} new messages from peer!`, "success");
           } else {
-            addLog("[P2P] Sync finished (no new graffitis found).", "info");
+            addLog("[P2P] Sync finished (no new messages found).", "info");
           }
         } else {
           console.warn(`[P2P] Discarded unexpected message type '${data.type}' from peer ${peerId}`);
@@ -1016,7 +1047,7 @@ export default function App() {
     setNewGraffitiContent("");
     setReplyingTo(null);
     const dateFormatted = new Date(targetTimestamp * 1000).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" });
-    addLog(`Created and signed space-time graffiti for: ${dateFormatted}!`, "success");
+    addLog(`Created and signed space-time message for: ${dateFormatted}!`, "success");
 
     Object.values(dataChannels.current).forEach(dc => {
       if (dc.readyState === "open") {
@@ -1078,7 +1109,7 @@ export default function App() {
 
     try {
       await dbTogglePin(signature, nextState);
-      addLog(nextState ? "Graffiti fijado en tu memoria local (IndexedDB)." : "Graffiti desfijado.", "info");
+      addLog(nextState ? "Mensaje fijado en tu memoria local (IndexedDB)." : "Mensaje desfijado.", "info");
     } catch (err: any) {
       console.error("Error toggling pin in IndexedDB:", err);
       addLog(`Error al fijar/desfijar mensaje: ${err.message}`, "danger");
@@ -1088,7 +1119,7 @@ export default function App() {
   const handleCardClick = (targetCoords: [number, number]) => {
     setMapTarget(targetCoords);
     setCoords(targetCoords);
-    addLog(`Centering map on selected graffiti: ${targetCoords[0].toFixed(5)}, ${targetCoords[1].toFixed(5)}`, "info");
+    addLog(`Centering map on selected message: ${targetCoords[0].toFixed(5)}, ${targetCoords[1].toFixed(5)}`, "info");
   };
 
   const saveAndSeedMessage = async (graf: any) => {
@@ -1106,7 +1137,7 @@ export default function App() {
     setRemoteGraffitis(prev => prev.filter(g => g.header.signature !== graf.header.signature));
 
     if (!folderHandle) {
-      addLog("Graffiti persistido en almacenamiento local soberano (IndexedDB).", "success");
+      addLog("Mensaje persistido en almacenamiento local soberano (IndexedDB).", "success");
       return;
     }
 
@@ -1136,24 +1167,70 @@ export default function App() {
       });
       setRemoteGraffitis(prev => prev.filter(g => g.header.signature !== graf.header.signature));
       
-      addLog(`Graffiti guardado en carpeta local y seedeando: ${filename}`, "success");
+      addLog(`Mensaje guardado en carpeta local y seedeando: ${filename}`, "success");
     } catch (err: any) {
-      addLog(`Error al guardar graffiti en carpeta local: ${err.message}`, "danger");
+      addLog(`Error al guardar mensaje en carpeta local: ${err.message}`, "danger");
     }
   };
+
+  // Persist theme & color scheme preferences
+  useEffect(() => {
+    localStorage.setItem("handshake_theme", appTheme);
+  }, [appTheme]);
+
+  useEffect(() => {
+    localStorage.setItem("handshake_scheme", colorScheme);
+  }, [colorScheme]);
+
+  useEffect(() => {
+    localStorage.setItem("handshake_saved_places", JSON.stringify(savedPlaces));
+  }, [savedPlaces]);
+
+  const handleToggleSavePlace = (gh: string) => {
+    const clean = gh.trim().toLowerCase();
+    if (!clean) return;
+    setSavedPlaces((prev) =>
+      prev.includes(clean) ? prev.filter((item) => item !== clean) : [clean, ...prev].slice(0, 12)
+    );
+  };
+
+  const activeCellPrefix = useMemo(
+    () => (geohash || encodeGeohash(coords[0], coords[1], 7)).slice(0, globePrecision).toLowerCase(),
+    [geohash, coords, globePrecision]
+  );
 
   // Combine lists of graffitis to show on map
   const allGraffitis = useMemo(() => [...localGraffitis, ...remoteGraffitis], [localGraffitis, remoteGraffitis]);
 
-  // Map markers for the 3D Globe visualization (Radio Garden / Radio Atlas)
+  // Per-month activity counts for the currently selected year (lights up dots on the 12-month grid)
+  const monthMessageCounts = useMemo(() => {
+    const counts = new Array<number>(12).fill(0);
+    allGraffitis.forEach((g) => {
+      const ts = getMessageTimestamp(g);
+      if (!ts) return;
+      const d = new Date(ts * 1000);
+      if (d.getFullYear() === selectedYear) {
+        counts[d.getMonth()] += 1;
+      }
+    });
+    return counts;
+  }, [allGraffitis, selectedYear]);
+
+  // Map markers for the Zero-Tile Orthographic Globe (reacting dynamically to the Temporal Horizon)
   const globeMarkers: GlobeMarker[] = useMemo(() => {
     const list: GlobeMarker[] = [];
+    const monthRange = getMonthRange(selectedYear, selectedMonth);
     allGraffitis.forEach((g, idx) => {
       try {
+        const ts = getMessageTimestamp(g);
+        if (!viewAllTime && (ts < monthRange.start || ts > monthRange.end)) {
+          return;
+        }
         const gh = getMessageGeohash(g);
         const gCoords = decodeGeohash(gh);
         const isLocal = localGraffitis.some(lg => lg.header.signature === g.header.signature);
         const isTrusted = trustedAuthors.includes(g.header.author_pk);
+        const isPinned = pinnedSignatures.has(g.header?.signature) || g.is_pinned === 1;
         list.push({
           id: g.header.signature || `g-${idx}`,
           lat: gCoords.lat,
@@ -1161,41 +1238,62 @@ export default function App() {
           geohash: gh,
           text: g.content?.text || "",
           author: g.header.author_pk || "Unknown",
-          timestamp: getMessageTimestamp(g),
+          timestamp: ts,
           isLocal,
           isTrusted,
+          isPinned,
           raw: g
         });
-      } catch (e) {
+      } catch {
         // Ignore invalid geohash
       }
     });
     return list;
-  }, [allGraffitis, localGraffitis, trustedAuthors]);
+  }, [allGraffitis, localGraffitis, trustedAuthors, pinnedSignatures, selectedYear, selectedMonth, viewAllTime]);
+
+  const activeCoverage = useMemo(() => getGeohashCoverage(globePrecision), [globePrecision]);
   
-  // Filter by time AND spatial-temporal visibility mechanics (Handshake multiplier)
+  // Filter by time (Year + Month epoch or Show All), text query, AND spatial scope
   const filteredGraffitis = allGraffitis.filter(g => {
-    // 1. Filtro temporal (a menos que se active "Ver todos los días")
-    if (!viewAllDays) {
-      const dayRange = getDayRange(dayOffset);
+    // 1. Filtro temporal por Mes y Año (a menos que esté activo "Mostrar todo")
+    if (!viewAllTime) {
+      const monthRange = getMonthRange(selectedYear, selectedMonth);
       const ts = getMessageTimestamp(g);
-      if (ts < dayRange.start || ts > dayRange.end) {
+      if (ts < monthRange.start || ts > monthRange.end) {
+        return false;
+      }
+    }
+
+    // 2. Filtro de búsqueda de texto / geohash / autor
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      const textMatch = (g.content?.text || "").toLowerCase().includes(q);
+      const ghMatch = getMessageGeohash(g).toLowerCase().includes(q);
+      const authorMatch = (g.header?.author_pk || "").toLowerCase().includes(q);
+      if (!textMatch && !ghMatch && !authorMatch) {
         return false;
       }
     }
     
-    // 2. Filtro espacial y visibilidad (Tus propios graffitis se muestran siempre en su momento temporal)
+    // 3. Filtro espacial: por prefijo de celda Geohash activa o visibilidad local/confiable
+    const msgGh = getMessageGeohash(g).toLowerCase();
+    if (spatialScope === "cell") {
+      return msgGh.startsWith(activeCellPrefix);
+    }
+
     const isLocallyOwned = g.header.author_pk === publicKey;
     const isLocallyStored = localGraffitis.some(lg => lg.header.signature === g.header.signature);
     if (isLocallyOwned || isLocallyStored) return true;
 
+    if (msgGh.startsWith(activeCellPrefix)) return true;
+
     try {
-      const gCoords = decodeGeohash(getMessageGeohash(g));
+      const gCoords = decodeGeohash(msgGh);
       const distance = getDistance(coords[0], coords[1], gCoords.lat, gCoords.lon);
       const isTrusted = trustedAuthors.includes(g.header.author_pk);
       const visibilityRadius = isTrusted ? 1000 : 200; // 1km if trusted (Handshake Multiplier), 200m if not
       return distance <= visibilityRadius;
-    } catch (e) {
+    } catch {
       return false;
     }
   });
@@ -1229,7 +1327,7 @@ export default function App() {
     return roots;
   };
 
-  // Recursive component to render threaded graffiti cards
+  // Recursive component to render clean threaded message cards
   const ThreadedCard = ({ node, depth = 0 }: { node: any; depth: number }) => {
     const isLocal = localGraffitis.some(g => g.header.signature === node.header.signature);
     const isTrusted = trustedAuthors.includes(node.header.author_pk);
@@ -1239,60 +1337,48 @@ export default function App() {
     const dist = getDistance(coords[0], coords[1], gCoords.lat, gCoords.lon);
     const avatar = getAuthorAvatar(node.header.author_pk);
     const nodeTs = getMessageTimestamp(node);
+    const msgDate = new Date(nodeTs * 1000);
 
     return (
-      <div style={{ 
-        marginLeft: depth > 0 ? "16px" : "0", 
-        borderLeft: depth > 0 ? "2px solid rgba(0, 243, 255, 0.25)" : "none", 
-        paddingLeft: depth > 0 ? "12px" : "0",
-        marginTop: "8px"
-      }}>
-        <div 
+      <div className={depth > 0 ? "thread-branch" : "thread-root"}>
+        <article
           className={`timeline-card ${isTrusted ? "trusted" : isLocal ? "local" : "remote"}`}
           onClick={() => handleCardClick([gCoords.lat, gCoords.lon])}
-          style={{ marginBottom: "4px" }}
         >
           <div className="card-header-top">
             <div className="card-author-identity">
               <div className="avatar-identicon" style={{ background: avatar.bg }}>
                 {avatar.initials}
               </div>
-              <div className="avatar-hash-chip">
-                <span className="card-author-hash">#{avatar.snippet}</span>
-                <span className={`badge ${isTrusted ? "badge-success" : isLocal ? "badge-info" : "badge-warning"}`} style={{ fontSize: "9px", padding: "1px 5px" }}>
-                  {isTrusted ? "★ Confiable" : isLocal ? "● Local" : "⚡ P2P"}
-                </span>
-                {isPinned && (
-                  <span className="badge badge-success" style={{ fontSize: "9px", padding: "1px 5px", background: "rgba(16, 185, 129, 0.2)", border: "1px solid #10b981" }}>
-                    📌 Fijado
-                  </span>
-                )}
-              </div>
+              <span className="card-author-hash">#{avatar.snippet}</span>
+              <span className={`card-origin-tag ${isTrusted ? "trusted" : isLocal ? "local" : "remote"}`}>
+                {isTrusted ? "Confiable" : isLocal ? "Local" : "P2P"}
+              </span>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span className={`card-distance-chip ${isTrusted ? "trusted" : isLocal ? "local" : "remote"}`}>
-                <MapPin size={11} />
+            <div className="card-meta-right">
+              <span className="card-distance-chip">
+                <MapPin size={10} />
                 {dist < 1000 ? `${dist.toFixed(0)}m` : `${(dist / 1000).toFixed(1)}km`}
               </span>
-              <span className="card-time" style={{ fontSize: "11px", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-                {new Date(nodeTs * 1000).toLocaleTimeString([], {hour: "2-digit", minute:"2-digit"})}
+              <span className="card-meta-sep">·</span>
+              <span className="card-time">
+                {msgDate.toLocaleDateString("es-AR", { day: "2-digit", month: "short" })}{" "}
+                {msgDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
               </span>
             </div>
           </div>
 
-          <div className="card-content" style={{ fontSize: "13px", lineHeight: "1.45", color: "var(--text-primary)" }}>
+          <div className="card-content">
             "{node.content.text}"
           </div>
 
-          <div className="card-footer" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "4px" }}>
-            <span className="card-geohash" style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-              Geohash: <code style={{ color: "var(--neon-cyan)" }}>{nodeGh.substring(0, 7)}</code>
-            </span>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <div className="card-footer">
+            <code className="card-geohash">#{nodeGh.substring(0, 7)}</code>
+            <div className="card-footer-actions">
               <button
-                className={`btn ${isPinned ? "btn-primary" : "btn-secondary"}`}
-                style={{ padding: "2px 8px", fontSize: "10px", height: "22px", display: "inline-flex", alignItems: "center", gap: "3px" }}
+                type="button"
+                className={`card-action-btn ${isPinned ? "active" : ""}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   handleTogglePin(node.header.signature);
@@ -1303,8 +1389,8 @@ export default function App() {
               </button>
               {node.header.author_pk !== publicKey && (
                 <button
-                  className="btn btn-secondary"
-                  style={{ padding: "2px 8px", fontSize: "10px", height: "22px", display: "inline-flex", alignItems: "center", gap: "3px" }}
+                  type="button"
+                  className="card-action-btn"
                   onClick={(e) => {
                     e.stopPropagation();
                     setReplyingTo(node);
@@ -1312,24 +1398,24 @@ export default function App() {
                     setIsComposerOpen(true);
                   }}
                 >
-                  💬 Responder
+                  Responder
                 </button>
               )}
               {!isLocal && (
                 <button
-                  className="btn btn-primary"
-                  style={{ padding: "2px 8px", fontSize: "10px", height: "22px", display: "inline-flex" }}
+                  type="button"
+                  className="card-action-btn active"
                   onClick={(e) => {
                     e.stopPropagation();
                     saveAndSeedMessage(node);
                   }}
                 >
-                  📥 Seedear
+                  Custodiar
                 </button>
               )}
             </div>
           </div>
-        </div>
+        </article>
         {node.replies.map((reply: any, idx: number) => (
           <ThreadedCard key={`reply-${node.header.signature}-${idx}`} node={reply} depth={depth + 1} />
         ))}
@@ -1338,44 +1424,50 @@ export default function App() {
   };
 
   return (
-    <div id="root">
+    <div id="root" data-theme={appTheme} data-scheme={colorScheme}>
+      {/* Minimal Unified AppTopBar (BitChat-inspired ultra-clean chrome) */}
       <header className="app-header">
-        <div className="logo-container">
-          <div className="logo-badge">
-            <Radio size={18} style={{ color: "var(--neon-cyan)" }} />
+        <div className="header-leading">
+          <div className="logo-container">
+            <Radio size={16} className="logo-icon" />
+            <div className="logo-titles">
+              <span className="logo-text">Handshake</span>
+              <span className="subtitle">Space-Time Conexions</span>
+            </div>
           </div>
-          <div>
-            <div className="logo-text">Handshake</div>
-            <div className="subtitle">Space-Time Conexions</div>
+
+          <div className="header-p2p-hud" aria-label="Estado de red P2P">
+            <span className={`hud-whisper ${connectedPeers.length > 0 ? "active" : ""}`} title="Nodos P2P WebRTC conectados">
+              <span className={`p2p-pulse-dot ${connectedPeers.length > 0 ? "emerald" : "amber"}`} />
+              <span>Peers: <code>{connectedPeers.length}</code></span>
+            </span>
+            <span className="hud-sep">·</span>
+            <span className="hud-whisper" title="Geohash espacial activo">
+              <span>Celda: <code>#{activeCellPrefix}</code></span>
+            </span>
+            <span className="hud-sep">·</span>
+            <button
+              type="button"
+              className={`hud-whisper hud-whisper-btn ${wsStatus === "connected" ? "active" : ""}`}
+              onClick={connectTracker}
+              disabled={wsStatus === "connecting"}
+              title="Estado Handshake-Sync — click para reconectar Tracker"
+            >
+              <span>Handshake-Sync: <code>{wsStatus === "connected" ? "Live" : wsStatus === "connecting" ? "..." : "Standby"}</code></span>
+            </button>
           </div>
         </div>
 
-        {/* Center P2P Live HUD */}
-        <div className="header-p2p-hud">
-          <div className={`hud-pill ${connectedPeers.length > 0 ? "active" : ""}`} title="Nodos P2P WebRTC conectados">
-            <div className={`p2p-pulse-dot ${connectedPeers.length > 0 ? "emerald" : "amber"}`} />
-            <span>Peers: <code>{connectedPeers.length}</code></span>
-          </div>
-
-          <div className="hud-pill" title="Geohash espacial activo">
-            <Navigation size={12} style={{ color: "var(--neon-cyan)" }} />
-            <span>Celda: <code>{geohash.substring(0, 7)}</code></span>
-          </div>
-
-          <div className="hud-pill" title="Estado de sincronización Handshake-Sync">
-            <Activity size={12} style={{ color: wsStatus === "connected" ? "var(--neon-emerald)" : "var(--neon-amber)" }} />
-            <span>Handshake-Sync: <code style={{ color: wsStatus === "connected" ? "var(--neon-emerald)" : "var(--neon-amber)" }}>{wsStatus === "connected" ? "Live" : "Standby"}</code></span>
-          </div>
-
-          {/* View Mode Switcher */}
+        <div className="header-status">
+          {/* Spatial Engine Switcher (Zero-Tile Globe vs optional 2D Map) */}
           <div className="view-mode-toggle">
             <button
               className={`view-mode-btn ${viewMode === "globe" ? "active" : ""}`}
               onClick={() => setViewMode("globe")}
-              title="Vista Global 3D (Radio Garden / Radio Atlas)"
+              title="Vista Global 3D (Zero-Tile Offline)"
             >
               <Globe size={13} />
-              <span>Globo 3D</span>
+              <span>Globo</span>
             </button>
             <button
               className={`view-mode-btn ${viewMode === "map" ? "active" : ""}`}
@@ -1386,76 +1478,241 @@ export default function App() {
               <span>Mapa 2D</span>
             </button>
           </div>
-        </div>
 
-        <div className="header-status">
-          <button 
+          {/* Quiet Ghost Theme & Scheme Switcher (Glass / Matrix + Dark / Light) */}
+          <div className="theme-toggle-group" role="group" aria-label="Tema visual">
+            <button
+              type="button"
+              className={`theme-chip-btn ${appTheme === "matrix" ? "active" : ""}`}
+              onClick={() => setAppTheme(appTheme === "glass" ? "matrix" : "glass")}
+              title={appTheme === "glass" ? "Cambiar a tema Matrix (monospace)" : "Cambiar a tema Liquid Glass"}
+              aria-label="Cambiar tema Matrix o Glass"
+            >
+              <Terminal size={12} />
+              <span>{appTheme === "matrix" ? "Matrix" : "Glass"}</span>
+            </button>
+            <button
+              type="button"
+              className="theme-icon-btn"
+              onClick={() => setColorScheme(colorScheme === "dark" ? "light" : "dark")}
+              title={colorScheme === "dark" ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+              aria-label="Cambiar modo claro u oscuro"
+            >
+              {colorScheme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+            </button>
+          </div>
+
+          <button
+            className={`btn btn-ghost btn-compact ${isSettingsOpen ? "btn-active-toggle" : ""}`}
+            onClick={() => setIsSettingsOpen(true)}
+            title="Configuración de Nodo, Identidad y Custodia"
+          >
+            <Settings size={14} />
+            <span>Nodo & Ajustes</span>
+          </button>
+
+          <button
+            className="btn btn-ghost btn-icon-only"
+            onClick={() => setIsHelpOpen(true)}
+            title="Información sobre el protocolo"
+            aria-label="Ayuda"
+          >
+            ?
+          </button>
+
+          <button
             className="btn btn-primary btn-header-write"
             onClick={() => {
               setReplyingTo(null);
               setComposerLocationMode("picked");
               setIsComposerOpen(true);
             }}
-            title="Escribir graffiti en las coordenadas seleccionadas"
+            title="Dejar un mensaje en las coordenadas seleccionadas"
           >
-            <Plus size={16} />
-            <span>Pintar Graffiti</span>
-          </button>
-          
-          <button 
-            className={`btn btn-secondary ${isSettingsOpen ? 'btn-active-toggle' : ''}`}
-            onClick={() => setIsSettingsOpen(true)}
-            title="Configuración de Nodo, Identidad y Logs"
-          >
-            <Settings size={15} />
-            <span>Nodo & Ajustes</span>
-          </button>
-
-          <button 
-            className="btn btn-secondary"
-            onClick={() => setIsHelpOpen(true)}
-            title="Información sobre el protocolo"
-          >
-            ❔ Ayuda
-          </button>
-
-          <button 
-            className="btn btn-secondary"
-            onClick={connectTracker}
-            disabled={wsStatus === "connecting"}
-            title="Reconectar con el Tracker"
-            style={{ height: "34px", padding: "6px 12px", fontSize: "12px", display: "inline-flex", alignItems: "center", gap: "6px" }}
-          >
-            <span className={`status-dot ${wsStatus === "connected" ? "active" : "inactive"}`}></span>
-            Tracker: {wsStatus === "connected" ? "Online" : wsStatus === "connecting" ? "..." : "Offline"}
+            <Plus size={14} />
+            <span>Dejar mensaje</span>
           </button>
         </div>
       </header>
 
-      <div className="app-layout">
-        {/* Column 1: Timeline / Wall Feed */}
-        <div className="timeline">
+      {/* Mobile Compact Pane Switcher (Message-First by default on narrow viewports) */}
+      <div className="mobile-pane-switcher">
+        <button
+          type="button"
+          className={`mobile-pane-btn ${mobilePane === "messages" ? "active" : ""}`}
+          onClick={() => setMobilePane("messages")}
+        >
+          <MessageSquare size={14} />
+          <span>Mensajes ({filteredGraffitis.length})</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-pane-btn ${mobilePane === "globe" ? "active" : ""}`}
+          onClick={() => setMobilePane("globe")}
+        >
+          <Globe size={14} />
+          <span>Globo #{geohash.substring(0, globePrecision)}</span>
+        </button>
+      </div>
+
+      {/* Adaptive Two-Column Split Layout: 50% Message Hero + Temporal Horizon | 50% Zero-Tile Globe */}
+      <div className={`app-layout mobile-show-${mobilePane}`}>
+        {/* Column 1: Sovereign Message Stream & Integrated Temporal Horizon (The Hero) */}
+        <section className="timeline" aria-label="Flujo de mensajes soberanos">
           <div className="timeline-header">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 className="timeline-title">
-                <Clock size={18} /> Graffitis en la zona
-              </h3>
-              <span className="badge badge-info" style={{ fontSize: "10px" }}>
-                {filteredGraffitis.length} mensajes
-              </span>
+            <div className="timeline-header-row">
+              <div className="timeline-place-identity">
+                <h3 className="timeline-title">
+                  <span>#{activeCellPrefix}</span>
+                </h3>
+                <span className="timeline-scale-tag">
+                  {activeCoverage.labelEs} · {activeCoverage.dimensionText}
+                </span>
+              </div>
+              <div className="timeline-header-badges">
+                <button
+                  type="button"
+                  className={`btn btn-secondary btn-xs ${spatialScope === "cell" ? "btn-active-toggle" : ""}`}
+                  onClick={() => setSpatialScope(spatialScope === "cell" ? "all" : "cell")}
+                  title={
+                    spatialScope === "cell"
+                      ? `Filtrando estrictamente mensajes dentro de #${activeCellPrefix}`
+                      : `Mostrando custodia local y entorno — click para filtrar solo #${activeCellPrefix}`
+                  }
+                >
+                  {spatialScope === "cell" ? `Solo #${activeCellPrefix}` : "Todo + Celda"}
+                </button>
+                <span className="badge badge-info">
+                  {filteredGraffitis.length} mensajes
+                </span>
+              </div>
             </div>
-            <p className="timeline-desc">
-              Huellas descubiertas en tu rango de visibilidad. Haz clic en el mapa para explorar otras coordenadas.
-            </p>
+
+            {/* BitChat ChatSearchBar-inspired compact search */}
+            <div className="stream-search-bar">
+              <Search size={13} className="stream-search-icon" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar mensajes, #geohash o clave..."
+                className="stream-search-input"
+                aria-label="Buscar mensajes"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="stream-search-clear"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Limpiar búsqueda"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+
+            {/* Temporal Horizon: Year Selector + 12-Month Grid + Show All Toggle */}
+            <div className="temporal-horizon-bar" aria-label="Filtro temporal por año y mes">
+              <div className="temporal-horizon-top">
+                <div className="temporal-horizon-label">
+                  <Clock size={12} />
+                  <strong>
+                    {viewAllTime ? "Mostrando todo" : getSelectedEpochLabel(selectedYear, selectedMonth)}
+                  </strong>
+                  {!viewAllTime && (
+                    <code className="temporal-epoch-code">
+                      {getSelectedEpochCode(selectedYear, selectedMonth)}
+                    </code>
+                  )}
+                </div>
+
+                <div className="temporal-top-controls">
+                  <div className="year-stepper" role="group" aria-label="Selector de año">
+                    <button
+                      type="button"
+                      className="year-step-btn"
+                      onClick={() => {
+                        setSelectedYear((y) => y - 1);
+                        setViewAllTime(false);
+                      }}
+                      title="Año anterior"
+                      aria-label="Año anterior"
+                    >
+                      <ChevronLeft size={13} />
+                    </button>
+                    <input
+                      type="number"
+                      className="year-input"
+                      value={selectedYear}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value, 10);
+                        if (!Number.isNaN(val) && val >= 1 && val <= 9999) {
+                          setSelectedYear(val);
+                          setViewAllTime(false);
+                        }
+                      }}
+                      aria-label="Año seleccionado"
+                    />
+                    <button
+                      type="button"
+                      className="year-step-btn"
+                      onClick={() => {
+                        setSelectedYear((y) => y + 1);
+                        setViewAllTime(false);
+                      }}
+                      title="Año siguiente"
+                      aria-label="Año siguiente"
+                    >
+                      <ChevronRight size={13} />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-xs ${viewAllTime ? "btn-active-toggle" : ""}`}
+                    onClick={() => setViewAllTime(!viewAllTime)}
+                    aria-pressed={viewAllTime}
+                    title="Mostrar todos los mensajes sin filtrar por fecha"
+                  >
+                    Mostrar todo
+                  </button>
+                </div>
+              </div>
+
+              <div className="month-grid" role="group" aria-label="Selector de meses">
+                {MONTH_SHORT_ES.map((label, monthIdx) => {
+                  const isActive = !viewAllTime && selectedMonth === monthIdx;
+                  const count = monthMessageCounts[monthIdx];
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      className={`month-pill ${isActive ? "active" : ""} ${count > 0 ? "has-activity" : ""}`}
+                      aria-pressed={isActive}
+                      onClick={() => {
+                        setSelectedMonth(monthIdx);
+                        setViewAllTime(false);
+                      }}
+                      title={`${MONTH_LONG_ES[monthIdx]} ${selectedYear}${count > 0 ? ` · ${count} mensajes` : ""}`}
+                    >
+                      <span>{label}</span>
+                      {count > 0 && <span className="month-activity-dot" aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           <div className="timeline-list">
             {filteredGraffitis.length === 0 ? (
               <div className="timeline-empty">
-                <MapPin size={32} style={{ color: "var(--text-muted)", marginBottom: "8px" }} />
-                <p style={{ fontWeight: 600 }}>Zona sin graffitis en este día</p>
-                <span style={{ fontSize: "12px", color: "var(--text-muted)", textAlign: "center", lineHeight: "1.5" }}>
-                  Usa el botón <strong>"Pintar Graffiti"</strong> para dejar la primera huella en estas coordenadas y momento temporal.
+                <MapPin size={26} />
+                <p className="timeline-empty-title">
+                  {searchQuery ? "Sin coincidencias para esa búsqueda" : "Celda sin mensajes en este período"}
+                </p>
+                <span className="timeline-empty-hint">
+                  Mové el globo para explorar otras celdas o usá <strong>"Dejar mensaje"</strong> para publicar el primer mensaje aquí.
                 </span>
               </div>
             ) : (
@@ -1464,19 +1721,30 @@ export default function App() {
               ))
             )}
           </div>
-        </div>
+        </section>
 
-        {/* Column 2: Interactive Map & 3D Globe Viewport */}
-        <div className="map-container" style={{ position: "relative", width: "100%", height: "100%", overflow: "hidden" }}>
+        {/* Column 2: Zero-Tile Offline Orthographic Globe / Optional 2D Map Viewport */}
+        <section className="map-container" aria-label="Selector espacial">
           {viewMode === "globe" ? (
             <GlobeView
               markers={globeMarkers}
-              userCoords={coords}
+              userCoords={gpsCoords ?? coords}
               activeCoords={coords}
+              activePrecision={globePrecision}
+              savedPlaces={savedPlaces}
+              onToggleSavePlace={handleToggleSavePlace}
+              onPrecisionChange={setGlobePrecision}
+              theme={appTheme}
+              colorScheme={colorScheme}
               onSelectLocation={(lat, lon) => {
                 setCoords([lat, lon]);
                 setMapTarget([lat, lon]);
-                setViewMode("map");
+              }}
+              onComposeHere={(lat, lon) => {
+                setCoords([lat, lon]);
+                setReplyingTo(null);
+                setComposerLocationMode("picked");
+                setIsComposerOpen(true);
               }}
               onSwitchTo2D={() => {
                 setMapTarget(coords);
@@ -1486,28 +1754,12 @@ export default function App() {
           ) : (
             <>
               <button
-                className="btn btn-secondary"
-                style={{
-                  position: "absolute",
-                  top: "20px",
-                  left: "20px",
-                  zIndex: 999,
-                  background: "rgba(13, 17, 27, 0.88)",
-                  backdropFilter: "blur(16px)",
-                  border: "1px solid var(--border-glow)",
-                  boxShadow: "0 4px 20px rgba(0,0,0,0.5), 0 0 15px var(--neon-cyan-glow)",
-                  color: "#ffffff",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px"
-                }}
+                className="btn btn-secondary map-return-globe-btn"
                 onClick={() => setViewMode("globe")}
-                title="Volver a la vista 3D del Globo terráqueo"
+                title="Volver al Globo Ortográfico Offline"
               >
-                <Globe size={14} style={{ color: "var(--neon-cyan)" }} />
-                <span>🌐 Vista Globo 3D</span>
+                <Globe size={14} />
+                <span>Vista Globo 3D</span>
               </button>
 
               {/* Floating Map Style Selector */}
@@ -1626,7 +1878,7 @@ export default function App() {
                       setIsComposerOpen(true);
                     }}
                   >
-                    ✍️ Pintar aquí
+                    ✍️ Dejar mensaje aquí
                   </button>
                 </div>
               </Popup>
@@ -1718,50 +1970,7 @@ export default function App() {
           </MapContainer>
             </>
           )}
-
-          {/* Time Slider Overlay */}
-          <div className="map-overlay">
-            <div className="overlay-panel time-slider-container">
-              <div className="slider-header">
-                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                  <Clock size={14} style={{ color: "var(--accent)" }} />
-                  <span>Explorador Temporal:</span>
-                  <span style={{ fontWeight: 700, color: "var(--accent)" }}>{getSelectedDayText(dayOffset)}</span>
-                </div>
-                <div style={{ display: "flex", gap: "6px" }}>
-                  <button 
-                    className={`btn btn-secondary ${viewAllDays ? 'btn-active-toggle' : ''}`}
-                    style={{ padding: "2px 8px", fontSize: "10px", height: "24px" }}
-                    onClick={() => setViewAllDays(!viewAllDays)}
-                    title="Alternar entre ver solo el día activo o ver todos los graffitis sin importar el tiempo"
-                  >
-                    {viewAllDays ? "👁️ Mostrando Todo" : "🗓️ Filtrar por Día"}
-                  </button>
-                </div>
-              </div>
-              <input 
-                type="range" 
-                min="-14"
-                max="14"
-                step="1"
-                value={dayOffset}
-                onChange={(e) => {
-                  setDayOffset(Number(e.target.value));
-                  if (viewAllDays) setViewAllDays(false);
-                }}
-                className="slider-input"
-              />
-              <div className="slider-ticks">
-                <button className={`tick-btn ${dayOffset === -7 ? 'active' : ''}`} onClick={() => { setDayOffset(-7); setViewAllDays(false); }}>-7d</button>
-                <button className={`tick-btn ${dayOffset === -1 ? 'active' : ''}`} onClick={() => { setDayOffset(-1); setViewAllDays(false); }}>Ayer</button>
-                <button className={`tick-btn ${dayOffset === 0 ? 'active' : ''}`} onClick={() => { setDayOffset(0); setViewAllDays(false); }}>Hoy</button>
-                <button className={`tick-btn ${dayOffset === 1 ? 'active' : ''}`} onClick={() => { setDayOffset(1); setViewAllDays(false); }}>Mañana</button>
-                <button className={`tick-btn ${dayOffset === 7 ? 'active' : ''}`} onClick={() => { setDayOffset(7); setViewAllDays(false); }}>+7d</button>
-                <button className={`tick-btn ${dayOffset === 14 ? 'active' : ''}`} onClick={() => { setDayOffset(14); setViewAllDays(false); }}>+14d (Futuro)</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        </section>
       </div>
 
       {/* Floating Composer Modal (Punto 2) */}
@@ -1771,7 +1980,7 @@ export default function App() {
             <div className="modal-header">
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                 <MessageSquarePlus size={20} style={{ color: "var(--accent)" }} />
-                <h2 style={{ fontSize: "18px", fontWeight: 700 }}>Pintar Graffiti Espacio-Temporal</h2>
+                <h2 style={{ fontSize: "18px", fontWeight: 700 }}>Dejar Mensaje Espacio-Temporal</h2>
               </div>
               <button className="modal-close-btn" onClick={() => setIsComposerOpen(false)}>
                 <X size={18} />
@@ -1797,7 +2006,7 @@ export default function App() {
 
             {/* Space-Time Indicators */}
             <div className="composer-meta-bar">
-              <div className="composer-meta-item" title="Coordenadas espaciales donde se colocará el graffiti">
+              <div className="composer-meta-item" title="Coordenadas espaciales donde se anclará el mensaje">
                 <MapPin size={13} style={{ color: "var(--neon-cyan)" }} />
                 <span>Geohash: <code>{activeComposerGeohash.substring(0, 7)}</code> ({activeComposerCoords[0].toFixed(4)}, {activeComposerCoords[1].toFixed(4)})</span>
               </div>
@@ -1873,9 +2082,9 @@ export default function App() {
                 type="button"
                 className={`time-pill-btn ${writeTimeMode === 'slider' ? 'active' : ''}`}
                 onClick={() => setWriteTimeMode('slider')}
-                title="Anclar en el día seleccionado en la línea de tiempo del mapa"
+                title="Anclar en el mes y año seleccionados en el filtro temporal"
               >
-                ⏳ Línea de Tiempo ({getSelectedDayText(dayOffset)})
+                ⏳ Época ({MONTH_SHORT_ES[selectedMonth]} {selectedYear})
               </button>
               <button 
                 type="button"
@@ -1910,7 +2119,7 @@ export default function App() {
               <textarea 
                 className="form-input composer-textarea"
                 rows={4}
-                placeholder={replyingTo ? "Escribe tu respuesta al hilo..." : "Escribe el graffiti o huella que quedará anclado en este lugar y momento..."}
+                placeholder={replyingTo ? "Escribe tu respuesta al hilo..." : "Escribe el mensaje que quedará anclado en este lugar y momento..."}
                 value={newGraffitiContent}
                 onChange={(e) => setNewGraffitiContent(e.target.value)}
                 autoFocus
@@ -1938,7 +2147,7 @@ export default function App() {
                 disabled={!newGraffitiContent.trim()}
               >
                 <Send size={15} />
-                <span>Firmar y Pintar Graffiti</span>
+                <span>Firmar y Publicar</span>
               </button>
             </div>
           </div>
@@ -2023,7 +2232,7 @@ export default function App() {
                       <span className="badge badge-success" style={{ fontSize: "10px" }}>IndexedDB Activo</span>
                     </div>
                     <p style={{ fontSize: "12px", color: "var(--text-muted)", lineHeight: "1.4", margin: 0 }}>
-                      Tus graffitis descubiertos, huellas creadas y contactos de confianza se persisten en la base de datos local <code>handshake_db</code> de forma soberana e independiente de servidores.
+                      Tus mensajes creados, mensajes descubiertos y contactos de confianza se persisten en la base de datos local <code>handshake_db</code> de forma soberana e independiente de servidores.
                     </p>
                     <div style={{ display: "flex", gap: "12px", fontSize: "11px", color: "var(--text-secondary)", marginTop: "4px" }}>
                       <span>Mensajes totales: <strong style={{ color: "var(--text-primary)" }}>{allGraffitis.length}</strong></span>
@@ -2045,11 +2254,11 @@ export default function App() {
                       <Folder size={16} /> {folderName ? "Cambiar Carpeta de Seeding" : "Vincular Carpeta de Disco Local"}
                     </button>
                     <p style={{ fontSize: "12px", color: "var(--text-muted)", lineHeight: "1.4" }}>
-                      Opcional: Guarda tus graffitis en archivos .msg directamente en tu sistema de archivos para respaldo físico externo.
+                      Opcional: Guarda tus mensajes en archivos .msg directamente en tu sistema de archivos para respaldo físico externo.
                     </p>
                     {localGraffitis.length > 0 && (
                       <div style={{ marginTop: "10px" }}>
-                        <span style={{ fontSize: "11px", color: "#9ca3af", fontWeight: 600 }}>TUS GRAFFITIS LOCALES ({localGraffitis.length})</span>
+                        <span style={{ fontSize: "11px", color: "#9ca3af", fontWeight: 600 }}>TUS MENSAJES LOCALES ({localGraffitis.length})</span>
                         <div className="graffiti-list" style={{ maxHeight: "150px", overflowY: "auto", marginTop: "6px" }}>
                           {localGraffitis.map((g, i) => (
                             <div key={i} className="graffiti-item">
@@ -2101,21 +2310,21 @@ export default function App() {
               🤝 Acerca de Handshake
             </h2>
             <p style={{ color: "var(--text-secondary)", marginBottom: "14px", lineHeight: "1.6", fontSize: "14px" }}>
-              <strong>Handshake</strong> es un protocolo de <strong>memoria digital espacio-temporal y graffitis soberanos</strong> donde el territorio y el tiempo son los protagonistas.
+              <strong>Handshake</strong> es un protocolo de <strong>memoria digital espacio-temporal y mensajes soberanos</strong> donde el territorio y el tiempo son los protagonistas.
             </p>
             
             <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginBottom: "18px" }}>
               <div style={{ background: "rgba(0, 0, 0, 0.25)", padding: "10px 14px", borderRadius: "8px", borderLeft: "3px solid var(--accent)" }}>
                 <strong style={{ color: "var(--text-primary)", fontSize: "13px" }}>📍 El Territorio y el Tiempo como Protagonistas</strong>
                 <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "3px", lineHeight: "1.4" }}>
-                  Sin cuentas, perfiles ni algoritmos de retención. Los mensajes son huellas ancladas a coordenadas físicas y a momentos temporales elegidos por el autor (presente, pasado o futuro).
+                  Sin cuentas, perfiles ni algoritmos de retención. Los mensajes están anclados a coordenadas físicas y a momentos temporales elegidos por el autor (presente, pasado o futuro).
                 </p>
               </div>
 
               <div style={{ background: "rgba(0, 0, 0, 0.25)", padding: "10px 14px", borderRadius: "8px", borderLeft: "3px solid #10b981" }}>
                 <strong style={{ color: "var(--text-primary)", fontSize: "13px" }}>🔏 Autenticidad e Integridad Criptográfica</strong>
                 <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "3px", lineHeight: "1.4" }}>
-                  Cada graffiti es texto plano firmado con claves matemáticas Ed25519. Cualquier persona puede leerlo en el mapa, pero nadie puede falsificar tu autoría ni alterar una sola coma.
+                  Cada mensaje es texto plano firmado con claves matemáticas Ed25519. Cualquier persona puede leerlo en el territorio, pero nadie puede falsificar tu autoría ni alterar una sola coma.
                 </p>
               </div>
 
@@ -2129,7 +2338,7 @@ export default function App() {
               <div style={{ background: "rgba(0, 0, 0, 0.25)", padding: "10px 14px", borderRadius: "8px", borderLeft: "3px solid #a855f7" }}>
                 <strong style={{ color: "var(--text-primary)", fontSize: "13px" }}>🤝 El Handshake Presencial</strong>
                 <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "3px", lineHeight: "1.4" }}>
-                  Al encontrarte cara a cara con alguien y escanear su clave pública, tu mapa expande tu radio de visibilidad a 1 km y destaca visualmente sus huellas con un halo de confianza.
+                  Al encontrarte cara a cara con alguien y escanear su clave pública, tu vista expande el radio de visibilidad y destaca visualmente sus mensajes con inmunidad de custodia.
                 </p>
               </div>
             </div>
