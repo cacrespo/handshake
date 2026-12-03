@@ -53,7 +53,7 @@ All messages on the network are public, open, and immutable. They are serialized
     }
   },
   "content": {
-    "text": "Space-time anchored graffiti content text",
+    "text": "Space-time anchored message text",
     "attachments": [
       {
         "url": "https://example.com/audio.ogg",
