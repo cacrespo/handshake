@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import stat
 import time
 from typing import Any
@@ -112,13 +113,18 @@ def test_portable_keyfile_creation_and_reload(tmp_path):
 
 def test_seeder_cli_help():
     runner = CliRunner()
-    res = runner.invoke(seeder_app, ["--help"])
+    res = runner.invoke(
+        seeder_app,
+        ["--help"],
+        env={"NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120"},
+    )
     assert res.exit_code == 0
-    assert "--tracker-url" in res.output
-    assert "--geohashes" in res.output
-    assert "--max-messages" in res.output
-    assert "--retention-days" in res.output
-    assert "--key-file" in res.output
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", res.output)
+    assert "--tracker-url" in plain
+    assert "--geohashes" in plain
+    assert "--max-messages" in plain
+    assert "--retention-days" in plain
+    assert "--key-file" in plain
 
 
 # ---------------------------------------------------------------------------
