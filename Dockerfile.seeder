@@ -1,0 +1,31 @@
+# =============================================================================
+# Handshake Optional Headless Community Seeder Peer (Issue #61)
+# Sovereign zero-trust peer preserving Invariant 3 (Tracker stays 0-persistence)
+# =============================================================================
+
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HANDSHAKE_TRACKER_URL="wss://handshake.cacrespo.xyz/ws/tracker/" \
+    HANDSHAKE_SEEDER_GEOHASHES="69y6z,69y7b" \
+    HANDSHAKE_SEEDER_MAX_MESSAGES="5000" \
+    HANDSHAKE_SEEDER_RETENTION_DAYS="30" \
+    HANDSHAKE_SEEDER_MAX_PER_AUTHOR_PER_EPOCH="100" \
+    HANDSHAKE_SEEDER_KEY_FILE="/data/seeder.key" \
+    HANDSHAKE_SEEDER_DB_PATH="/data/seeder.duckdb"
+
+WORKDIR /app
+
+COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /usr/local/bin/uv
+
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project --extra seeder
+
+COPY src/ ./src/
+RUN uv sync --frozen --no-dev --extra seeder
+
+RUN mkdir -p /data
+VOLUME ["/data"]
+
+ENTRYPOINT ["uv", "run", "--no-sync", "strata-seeder"]
