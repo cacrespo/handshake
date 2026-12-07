@@ -3,7 +3,7 @@
 ## The Vision
 **Handshake** is a decentralized, space-time anchored communication network where the central focus is **the message, not user profiles or accounts**. 
 
-Rather than managing abstract digital identities or infinite algorithm-driven feeds, Handshake proposes a landscape of **digital graffitis anchored in exact coordinates and time**. Location is never passive surveillance or tracking imposed on the user; it is an **expressive, voluntary, and strictly necessary act**—in Handshake, no message can exist without its space-time anchor. The virtual network's core unit of value and memory is the space-time trace itself—seeded, preserved, and explored collectively through peer-to-peer swarms. While physical proximity or in-person exchanges exist as optional local capabilities, messages live, circulate, and retain value on their own merit across space and time.
+Rather than managing abstract digital identities or infinite algorithm-driven feeds, Handshake proposes a landscape of **sovereign messages anchored in exact coordinates and time**. Location is never passive surveillance or tracking imposed on the user; it is an **expressive, voluntary, and strictly necessary act**—in Handshake, no message can exist without its space-time anchor. The virtual network's core unit of value and memory is the message itself—seeded, preserved, and explored collectively through peer-to-peer swarms. While physical proximity or in-person exchanges exist as optional local capabilities, messages live, circulate, and retain value on their own merit across space and time.
 
 ## Architectural Pillars
 Handshake is founded on five inviolable architectural invariants (detailed in [Architectural Invariants](docs/architecture-invariants.md)):
@@ -47,9 +47,20 @@ graph TD
 
 ### Key Components
 1. **Django (The Space-Time Tracker):** Django does not act as a centralized database for all messages. Instead, it acts as a **P2P Tracker (similar to a BitTorrent/WebTorrent tracker)**: it never stores messages, but coordinates WebRTC signaling and connects peers exploring the same area on the map.
-2. **Web Frontend (Vite/React + WebRTC):** Provides a rich, premium interface to navigate space and a time-slider to explore the past. Once Django connects you to peers, your browser downloads and seeds the graffitis directly from them via WebRTC.
-3. **DuckDB (Embedded Storage Engine):** Serves as the embedded OLAP database engine both in browser (`@duckdb/duckdb-wasm` over IndexedDB) and backend/CLI (`duckdb` in Python). It powers fast spatial-temporal queries, recursive thread reconstruction, and local storage metabolism.
-4. **Strata (The Agnostic Engine):** The pure-Python core logic (`src/strata`). It handles validation, Ed25519 cryptographic identity, canonical JSON signing, and protocol data structures independent of the transport layer.
+2. **Web Frontend (Vite/React + WebRTC):** Provides a clean, message-first interface with a zero-tile offline orthographic globe (hierarchical Geohash level navigation) and a month/year epoch explorer. Once the Tracker connects you to peers, your browser discovers and seeds messages directly from them via WebRTC.
+3. **DuckDB / IndexedDB (Embedded Local-First Storage):** Powers fast spatial-temporal queries, recursive thread reconstruction, and local storage metabolism in the browser (IndexedDB) and backend/CLI (`duckdb` in Python).
+4. **Handshake Core (`crates/handshake-core` & `src/strata`):** Sovereign protocol logic (Ed25519 identity, RFC 8785 canonical JSON signing, closed schema validation, and deterministic InfoHash derivation) independent of the transport layer.
+
+## Related & Inspiring Projects
+
+Handshake shares philosophical DNA with several open, decentralized, and spatial-discovery projects that inform and inspire its design:
+
+- **[BitChat (`permissionlesstech/bitchat`)](https://github.com/permissionlesstech/bitchat)** *(Public Domain)*: Decentralized Bluetooth LE mesh and Nostr messaging with no accounts or phone numbers. Its zero-tile offline orthographic globe (bundled Natural Earth geometry), hierarchical Geohash level selector, and calm `Matrix` / `Liquid Glass` interface directly inspired Handshake's spatial navigation and clean UI.
+- **[Willow Protocol](https://willowprotocol.org/)**: Principled peer-to-peer data model and partial synchronization over multidimensional namespaces—a major reference for sovereign, demand-driven sync.
+- **[Delta Chat](https://delta.chat/)**: Demonstrates how pragmatic, account-less, resilient messaging can thrive on open federated transports without centralized silos.
+- **[Radio Garden](https://radio.garden/)**: A benchmark in intuitive planetary exploration where spinning the globe immediately tunes you into local voices.
+
+While many of these projects focus on live, ephemeral messaging or streaming, **Handshake** focuses specifically on **space-time memory and emergent collective custody**—anchoring immutable signed messages across past archives, live present swarms, and future time capsules.
 
 ## Documentation
 
