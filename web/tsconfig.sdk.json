@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "outDir": "./dist-sdk",
+    "rootDir": "./src",
+    "jsx": "preserve"
+  },
+  "include": [
+    "src/sdk/**/*.ts",
+    "src/utils.ts",
+    "src/sync.ts",
+    "src/storage/db.ts"
+  ],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx"
+  ]
+}
