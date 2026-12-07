@@ -284,3 +284,49 @@ def test_tracker_healthz_endpoint():
     assert isinstance(data["active_rooms"], int)
     assert isinstance(data["uptime_seconds"], int)
 
+
+def test_spa_serving_and_fallbacks(tmp_path):
+    # When WEB_DIST_DIR has no compiled index.html, return lightweight JSON status
+    empty_dist = tmp_path / "empty_dist"
+    empty_dist.mkdir()
+    client = Client()
+    with override_settings(WEB_DIST_DIR=empty_dist):
+        resp_empty = client.get("/")
+        assert resp_empty.status_code == 200
+        assert resp_empty.json()["websocket"] == "/ws/tracker/"
+
+    # Populate a simulated Vite dist directory
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><div id='root'></div>", encoding="utf-8")
+    (dist / "assets" / "app.abc123.js").write_text("console.log('handshake');", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("top-secret", encoding="utf-8")
+
+    with override_settings(WEB_DIST_DIR=dist):
+        # Root serves index.html with no-cache
+        r_root = client.get("/")
+        assert r_root.status_code == 200
+        assert "text/html" in r_root["Content-Type"]
+        assert r_root["Cache-Control"] == "no-cache"
+        assert b"<div id='root'>" in b"".join(r_root.streaming_content)
+
+        # Hashed asset serves with immutable Cache-Control
+        r_asset = client.get("/assets/app.abc123.js")
+        assert r_asset.status_code == 200
+        assert "immutable" in r_asset["Cache-Control"]
+        assert b"handshake" in b"".join(r_asset.streaming_content)
+
+        # Client-side route without file extension falls back to index.html
+        r_route = client.get("/cell/69y6z")
+        assert r_route.status_code == 200
+        assert b"<div id='root'>" in b"".join(r_route.streaming_content)
+
+        # Missing file with extension returns 404 (not HTML)
+        r_missing = client.get("/assets/does-not-exist.js")
+        assert r_missing.status_code == 404
+
+        # Path traversal outside WEB_DIST_DIR is rejected with 404
+        r_traversal = client.get("/../secret.txt")
+        assert r_traversal.status_code == 404
+
+
