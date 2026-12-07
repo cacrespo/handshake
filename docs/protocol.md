@@ -99,12 +99,13 @@ The Space-Time Tracker serves exclusively as an ephemeral matchmaking and signal
 ### Message Types:
 
 #### 1. Peer Registration (`register`)
-Sent by the client upon connecting or moving to a new spatial cell. Requires cryptographic authentication using the client's Ed25519 private key to prove key ownership and prevent peer impersonation, spoofing, and MITM signaling hijacking:
+Sent by the client upon connecting or moving to a new spatial cell. Requires cryptographic authentication using the client's Ed25519 private key to prove key ownership and prevent peer impersonation, spoofing, and MITM signaling hijacking. Clients may optionally include a `geohashes` array (up to 9 cells — e.g. center + 8 adjacent neighbors) to discover peers across adjacent spatial boundaries on a single WebSocket connection while remaining backwards-compatible with single-cell `geohash`:
 ```json
 {
   "type": "register",
   "peer_id": "7b8a1c...64_hex_author_pubkey",
   "geohash": "69y7pg3",
+  "geohashes": ["69y7pg3", "69y7p", "69y6z"],
   "timestamp": 1712345678,
   "signature": "3f9c4a...128_hex_signature"
 }
