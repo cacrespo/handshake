@@ -47,4 +47,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)" || exit 1
 
-CMD ["sh", "-c", "uv run python tracker/manage.py migrate --noinput && exec uv run daphne -b 0.0.0.0 -p 8000 tracker.asgi:application"]
+CMD ["sh", "-c", "uv run --no-sync python tracker/manage.py migrate --noinput && exec uv run --no-sync daphne -b 0.0.0.0 -p 8000 tracker.asgi:application"]
