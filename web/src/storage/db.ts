@@ -389,6 +389,32 @@ export async function deleteContact(publicKey: string): Promise<void> {
 }
 
 /**
+ * Deletes specific messages by signature from IndexedDB (used by local FIFO metabolism).
+ */
+export async function deleteMessages(signatures: string[]): Promise<number> {
+  if (!Array.isArray(signatures) || signatures.length === 0) {
+    return 0;
+  }
+  const db = await initDB(currentDbName);
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_MESSAGES], "readwrite");
+    const store = tx.objectStore(STORE_MESSAGES);
+    let deleted = 0;
+
+    for (const sig of signatures) {
+      if (!sig) continue;
+      store.delete(sig);
+      deleted++;
+    }
+
+    tx.oncomplete = () => resolve(deleted);
+    tx.onerror = () => reject(tx.error || new Error("Transaction error in deleteMessages"));
+    tx.onabort = () => reject(tx.error || new Error("Transaction aborted in deleteMessages"));
+  });
+}
+
+/**
  * Clears all stored messages and contacts (useful for tests or complete node reset).
  */
 export async function clearAll(): Promise<void> {

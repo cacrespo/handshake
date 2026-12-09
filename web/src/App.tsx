@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents, Circle } from "react-leaflet";
 import L from "leaflet";
-import nacl from "tweetnacl";
 import {
   Folder, RefreshCw, Upload, Download, MapPin,
   Clock, Send, Layers, Moon, Sun, Globe, Satellite,
@@ -22,37 +21,16 @@ L.Icon.Default.mergeOptions({
 });
 
 import {
-  toHex,
+  createHandshakeClient,
+  type HandshakeClient,
+  type LogEntry,
+  type PeerInfo,
   encodeGeohash,
   decodeGeohash,
-  canonicalStringify,
   verifyMessage,
-  loadKeyPair,
-  getSeedFromKeyPair,
-  exportKeyData,
-  utf8ToBytes,
-  signTrackerRegistration,
   getMessageTimestamp,
-  getMessageGeohash
-} from "./utils";
-import {
-  filterSignaturesByGeohash,
-  diffInventory,
-  findGraffitisBySignatures,
-  processIncomingGraffitis,
-  type InventoryMessage
-} from "./sync";
-
-import {
-  initDB,
-  saveMessage,
-  saveMessages,
-  getAllMessages,
-  togglePin as dbTogglePin,
-  saveContact,
-  getContacts,
-  deleteContact
-} from "./storage/db";
+  getMessageGeohash,
+} from "./sdk";
 
 
 
@@ -121,17 +99,6 @@ function MapEventsTracker({
     }
   });
   return null;
-}
-
-interface LogEntry {
-  text: string;
-  type: "info" | "success" | "warning" | "danger";
-  timestamp: string;
-}
-
-interface PeerInfo {
-  peer_id: string;
-  geohash: string;
 }
 
 type MapStyle = "clean_light" | "comic" | "streets_hd" | "satellite" | "dark_gray";
@@ -208,9 +175,8 @@ export default function App() {
     }
   });
   const [composerLocationMode, setComposerLocationMode] = useState<"parent" | "gps" | "picked">("picked");
-  const [geohash, setGeohash] = useState<string>("");
+  const [geohash, setGeohash] = useState<string>(() => encodeGeohash(-34.6037, -58.3816));
   const [publicKey, setPublicKey] = useState<string>("");
-  const [secretKey, setSecretKey] = useState<string>("");
   const [folderName, setFolderName] = useState<string>("");
   const [localGraffitis, setLocalGraffitis] = useState<any[]>([]);
   const [remoteGraffitis, setRemoteGraffitis] = useState<any[]>([]);
@@ -312,123 +278,56 @@ export default function App() {
     addLog("Clave pública copiada al portapapeles.", "info");
   };
 
-  const ws = useRef<WebSocket | null>(null);
-  const pcs = useRef<{ [peerId: string]: RTCPeerConnection }>({});
-  const dataChannels = useRef<{ [peerId: string]: RTCDataChannel }>({});
-  const localGraffitisRef = useRef<any[]>([]);
-  const remoteGraffitisRef = useRef<any[]>([]);
-  const geohashRef = useRef<string>("");
-  const pendingCandidates = useRef<{ [peerId: string]: any[] }>({});
-
-  // Keep refs up to date for async loops and WebRTC event handlers
-  useEffect(() => {
-    localGraffitisRef.current = localGraffitis;
-  }, [localGraffitis]);
-
-  useEffect(() => {
-    remoteGraffitisRef.current = remoteGraffitis;
-  }, [remoteGraffitis]);
-
-  useEffect(() => {
-    geohashRef.current = geohash;
-  }, [geohash]);
+  const clientRef = useRef<HandshakeClient | null>(null);
 
   const addLog = (text: string, type: "info" | "success" | "warning" | "danger" = "info") => {
     const timestamp = new Date().toLocaleTimeString();
     setLogs(prev => [{ text, type, timestamp }, ...prev].slice(0, 100));
   };
 
-  const generateNewIdentity = (): string => {
-    const kp = nacl.sign.keyPair();
-    const pubHex = toHex(kp.publicKey);
-    const seedHex = toHex(getSeedFromKeyPair(kp));
-    localStorage.setItem("handshake_pubkey", pubHex);
-    localStorage.setItem("handshake_seckey", seedHex);
-    setPublicKey(pubHex);
-    setSecretKey(seedHex);
-    addLog("Created new ephemeral identity", "success");
-    return pubHex;
-  };
-
-  const loadPersistedData = async (activePubKey: string) => {
-    try {
-      await initDB();
-
-      // 1. Load contacts
-      const storedContacts = await getContacts();
-      if (storedContacts && storedContacts.length > 0) {
-        setTrustedAuthors(storedContacts.map(c => c.public_key));
+  const syncMessagesFromClient = (client: HandshakeClient) => {
+    const ownPk = client.getPublicKey();
+    const all = client.getMessages();
+    const locals: any[] = [];
+    const remotes: any[] = [];
+    for (const m of all) {
+      if (m.is_local || (ownPk && m.header?.author_pk === ownPk)) {
+        locals.push(m);
       } else {
-        const storedTrust = localStorage.getItem("handshake_trust");
-        if (storedTrust) {
-          try {
-            const legacyKeys: string[] = JSON.parse(storedTrust);
-            setTrustedAuthors(legacyKeys);
-            for (const pk of legacyKeys) {
-              await saveContact({ public_key: pk, alias: pk.substring(0, 8), added_at: Date.now() });
-            }
-          } catch (e) {
-            console.error("Error migrating legacy trust to IndexedDB:", e);
-          }
-        }
+        remotes.push(m);
       }
-
-      // 2. Load stored messages
-      const storedMsgs = await getAllMessages();
-      if (storedMsgs && storedMsgs.length > 0) {
-        const locals: any[] = [];
-        const remotes: any[] = [];
-        const pinned = new Set<string>();
-
-        for (const m of storedMsgs) {
-          const sig = m.signature || m.header?.signature;
-          if ((m.is_pinned === 1 || m.is_pinned === true) && sig) {
-            pinned.add(sig);
-          }
-          if (m.is_local || (activePubKey && m.header?.author_pk === activePubKey)) {
-            locals.push(m);
-          } else {
-            remotes.push(m);
-          }
-        }
-
-        setLocalGraffitis(locals);
-        setRemoteGraffitis(remotes);
-        setPinnedSignatures(pinned);
-        addLog(`Cargados ${storedMsgs.length} mensajes desde almacenamiento local soberano (IndexedDB).`, "success");
-      }
-    } catch (err: any) {
-      console.error("Error loading persisted data from IndexedDB:", err);
     }
+    setLocalGraffitis(locals);
+    setRemoteGraffitis(remotes);
+    setPinnedSignatures(client.getPinnedSignatures());
+    setTrustedAuthors(client.getTrustedPeers());
   };
 
-  // 1. Initialize Cryptographic Identity (Ed25519) and Sovereign Storage (IndexedDB)
+  // 1. Initialize headless @handshake/client SDK (Ed25519 identity + IndexedDB + WebSocket/WebRTC)
   useEffect(() => {
-    const storedSec = localStorage.getItem("handshake_seckey");
-    let activePubHex = "";
+    const trackerUrl = (import.meta as any).env?.VITE_TRACKER_URL as string | undefined;
+    const client = createHandshakeClient({
+      trackerUrl,
+      geohashes: [encodeGeohash(-34.6037, -58.3816)],
+    });
+    clientRef.current = client;
+    setPublicKey(client.getPublicKey());
 
-    if (storedSec) {
-      try {
-        const kp = loadKeyPair(storedSec);
-        const pubHex = toHex(kp.publicKey);
-        const seedHex = toHex(getSeedFromKeyPair(kp));
-        localStorage.setItem("handshake_pubkey", pubHex);
-        localStorage.setItem("handshake_seckey", seedHex);
-        setPublicKey(pubHex);
-        setSecretKey(seedHex);
-        activePubHex = pubHex;
-        addLog("Cryptographic identity loaded from localStorage", "success");
-      } catch (e) {
-        console.error("Error loading key from localStorage, generating new:", e);
-        activePubHex = generateNewIdentity();
-      }
-    } else {
-      activePubHex = generateNewIdentity();
-    }
+    const offStatus = client.on("status", (nextStatus) => setWsStatus(nextStatus));
+    const offPeers = client.on("peers", (nextPeers) => setConnectedPeers(nextPeers));
+    const offLog = client.on("log", (entry) => {
+      setLogs((prev) => [entry, ...prev].slice(0, 100));
+    });
+    const offMessage = client.on("message", () => {
+      syncMessagesFromClient(client);
+    });
 
-    loadPersistedData(activePubHex);
+    void client.init().then(() => {
+      setPublicKey(client.getPublicKey());
+      syncMessagesFromClient(client);
+    });
 
-    // Try to get GPS
+    // Try to resolve optional browser GPS
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (position) => {
@@ -442,25 +341,40 @@ export default function App() {
         },
         () => {
           addLog("Could not fetch GPS, defaulting to Buenos Aires coordinates.", "warning");
-          setGeohash(encodeGeohash(-34.6037, -58.3816));
         }
       );
-    } else {
-      setGeohash(encodeGeohash(-34.6037, -58.3816));
     }
+
+    return () => {
+      offStatus();
+      offPeers();
+      offLog();
+      offMessage();
+      client.destroy();
+      clientRef.current = null;
+    };
   }, []);
 
-  // Update geohash when coords change
+  // Update geohash and SDK spatial subscription when coordinates change
   useEffect(() => {
     const gh = encodeGeohash(coords[0], coords[1]);
     setGeohash(gh);
+    clientRef.current?.setGeohashes([gh]);
   }, [coords]);
 
+  const generateNewIdentity = (): string => {
+    const client = clientRef.current;
+    if (!client) return "";
+    const pubHex = client.regenerateIdentity();
+    setPublicKey(pubHex);
+    return pubHex;
+  };
+
   const exportKey = () => {
-    if (!secretKey) return;
+    const client = clientRef.current;
+    if (!client) return;
     try {
-      const kp = loadKeyPair(secretKey);
-      const keyData = JSON.stringify(exportKeyData(kp), null, 2);
+      const keyData = JSON.stringify(client.exportKey(), null, 2);
       const blob = new Blob([keyData], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -476,24 +390,13 @@ export default function App() {
 
   const importKey = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    const client = clientRef.current;
+    if (!file || !client) return;
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const keys = JSON.parse(event.target?.result as string);
-        const secKey = keys.private_key || keys.secretKey || keys.privateKey;
-        if (secKey) {
-          const kp = loadKeyPair(secKey);
-          const derivedPubHex = toHex(kp.publicKey);
-          const seedHex = toHex(getSeedFromKeyPair(kp));
-          localStorage.setItem("handshake_pubkey", derivedPubHex);
-          localStorage.setItem("handshake_seckey", seedHex);
-          setPublicKey(derivedPubHex);
-          setSecretKey(seedHex);
-          addLog("Identity imported successfully!", "success");
-        } else {
-          addLog("Invalid .key format. Keys not found.", "danger");
-        }
+        const derivedPubHex = client.importKey(event.target?.result as string);
+        setPublicKey(derivedPubHex);
       } catch (err: any) {
         addLog(`Error parsing key file: ${err.message}`, "danger");
       }
@@ -501,21 +404,22 @@ export default function App() {
     reader.readAsText(file);
   };
 
-  // 2. Select Local Folder (File System Access API)
+  // 2. Optional Local Folder Backup (File System Access API)
   const selectLocalFolder = async () => {
+    const client = clientRef.current;
+    if (!client) return;
     try {
       const handle = await (window as any).showDirectoryPicker();
       setFolderHandle(handle);
       setFolderName(handle.name);
-      addLog(`Folder selected: '${handle.name}'. Scanning for graffitis...`, "info");
-      
-      const graffitis = await readDirectoryRecursive(handle);
-      setLocalGraffitis(graffitis);
-      addLog(`Found ${graffitis.length} valid local graffitis. Seeding started!`, "success");
-      
-      if (ws.current && ws.current.readyState === WebSocket.OPEN) {
-        announcePresence();
+      addLog(`Folder selected: '${handle.name}'. Scanning for messages...`, "info");
+
+      const messages = await readDirectoryRecursive(handle);
+      for (const msg of messages) {
+        await client.ingestExternalMessage(msg, { isLocal: true });
       }
+      syncMessagesFromClient(client);
+      addLog(`Found ${messages.length} valid local messages. Seeding started!`, "success");
     } catch (err: any) {
       if (err.name !== "AbortError") {
         addLog(`File System API error: ${err.message}.`, "warning");
@@ -533,8 +437,6 @@ export default function App() {
           const json = JSON.parse(text);
           if (verifyMessage(json)) {
             list.push(json);
-          } else {
-            console.warn(`Skipping invalid/corrupted signature message: ${entry.name}`);
           }
         } catch (e) {
           console.error("JSON parse error on file", entry.name, e);
@@ -547,571 +449,78 @@ export default function App() {
     return list;
   }
 
-  // Helper to cleanly close and remove all WebRTC and DataChannel resources for a peer (SEC-04)
-  const cleanupPeer = (targetPeerId: string) => {
-    const pc = pcs.current[targetPeerId];
-    if (pc) {
-      delete pcs.current[targetPeerId];
-      try {
-        pc.close();
-      } catch (err) {
-        console.error(`Error closing peer connection for ${targetPeerId}:`, err);
-      }
-    }
-    const dc = dataChannels.current[targetPeerId];
-    if (dc) {
-      delete dataChannels.current[targetPeerId];
-      try {
-        dc.close();
-      } catch (err) {
-        console.error(`Error closing data channel for ${targetPeerId}:`, err);
-      }
-    }
-    delete pendingCandidates.current[targetPeerId];
-    setConnectedPeers(prev => prev.filter(p => p.peer_id !== targetPeerId));
-  };
-
-  // 3. Connect to Tracker WebSocket
+  // 3. Tracker Connection & Publishing via @handshake/client
   const connectTracker = () => {
-    if (ws.current) {
-      ws.current.close();
-    }
-
-    setWsStatus("connecting");
-    addLog("Connecting to Django Tracker signaling server...", "info");
-    
-    const socket = new WebSocket("ws://localhost:8000/ws/tracker/");
-    ws.current = socket;
-
-    socket.onopen = () => {
-      setWsStatus("connected");
-      addLog("Connected to Django Tracker!", "success");
-      announcePresence();
-    };
-
-    socket.onclose = () => {
-      setWsStatus("disconnected");
-      addLog("Disconnected from Django Tracker.", "danger");
-      Object.keys(pcs.current).forEach(id => {
-        cleanupPeer(id);
-      });
-      setConnectedPeers([]);
-      dataChannels.current = {};
-      pendingCandidates.current = {};
-    };
-
-    socket.onerror = () => {
-      addLog("Tracker connection error.", "danger");
-    };
-
-    socket.onmessage = async (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        
-        if (data.type === "peer_list") {
-          addLog(`Received peer match list. Found ${data.peers.length} active neighbors.`, "info");
-          setConnectedPeers(data.peers);
-          for (const peer of data.peers) {
-            if (publicKey < peer.peer_id) {
-              initiatePeerConnection(peer.peer_id);
-            }
-          }
-        } else if (data.type === "peer_joined") {
-          addLog(`Peer entered our zone: ${data.peer_id.substring(0, 8)}...`, "info");
-          setConnectedPeers(prev => {
-            if (prev.some(p => p.peer_id === data.peer_id)) return prev;
-            return [...prev, { peer_id: data.peer_id, geohash: data.geohash }];
-          });
-          if (publicKey < data.peer_id) {
-            initiatePeerConnection(data.peer_id);
-          }
-        } else if (data.type === "peer_left") {
-          addLog(`Peer left our zone: ${data.peer_id.substring(0, 8)}...`, "warning");
-          cleanupPeer(data.peer_id);
-        } else if (data.type === "signal") {
-          handleIncomingSignal(data.sender, data.signal);
-        } else if (data.type === "error") {
-          addLog(`[Tracker] ${data.code}: ${data.message}`, "danger");
-        }
-      } catch (err) {
-        console.error("Error parsing WebSocket message:", err);
-      }
-    };
+    clientRef.current?.connect();
   };
 
-  const announcePresence = () => {
-    if (!ws.current || ws.current.readyState !== WebSocket.OPEN) return;
-    if (!publicKey || !secretKey || !geohash) return;
-    try {
-      const timestamp = Math.floor(Date.now() / 1000);
-      const signature = signTrackerRegistration(publicKey, geohash, timestamp, secretKey);
-      addLog(`Registering authenticated presence with Geohash: ${geohash}`, "info");
-      ws.current.send(JSON.stringify({
-        type: "register",
-        peer_id: publicKey,
-        geohash: geohash,
-        timestamp: timestamp,
-        signature: signature
-      }));
-    } catch (err) {
-      console.error("Failed to sign presence challenge:", err);
-      addLog("Failed to sign presence challenge.", "danger");
-    }
-  };
-
-  // Trigger registration update on coordinates change
-  useEffect(() => {
-    if (wsStatus === "connected") {
-      announcePresence();
-    }
-  }, [geohash]);
-
-  // 4. WebRTC P2P Swarming
-  const initiatePeerConnection = async (targetPeerId: string) => {
-    addLog(`[P2P] Connecting to peer: ${targetPeerId.substring(0, 8)}...`, "info");
-    
-    const pc = new RTCPeerConnection({
-      iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
-    });
-
-    pcs.current[targetPeerId] = pc;
-
-    pc.onconnectionstatechange = () => {
-      const state = pc.connectionState;
-      if (state === "disconnected" || state === "failed" || state === "closed") {
-        addLog(`[P2P] Connection with ${targetPeerId.substring(0, 8)} changed to ${state}. Cleaning up.`, "warning");
-        cleanupPeer(targetPeerId);
-      }
-    };
-
-    pc.oniceconnectionstatechange = () => {
-      const state = pc.iceConnectionState;
-      if (state === "disconnected" || state === "failed" || state === "closed") {
-        addLog(`[P2P] ICE connection with ${targetPeerId.substring(0, 8)} changed to ${state}. Cleaning up.`, "warning");
-        cleanupPeer(targetPeerId);
-      }
-    };
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate && ws.current) {
-        ws.current.send(JSON.stringify({
-          type: "signal",
-          target: targetPeerId,
-          signal: { candidate: event.candidate }
-        }));
-      }
-    };
-
-    const dc = pc.createDataChannel("handshake-sync");
-    setupDataChannel(targetPeerId, dc);
-    dataChannels.current[targetPeerId] = dc;
-
-    try {
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      
-      if (ws.current) {
-        ws.current.send(JSON.stringify({
-          type: "signal",
-          target: targetPeerId,
-          signal: { sdp: offer }
-        }));
-      }
-    } catch (err) {
-      console.error("Error creating WebRTC offer:", err);
-      cleanupPeer(targetPeerId);
-    }
-  };
-
-  const handleIncomingSignal = async (sender: string, signal: any) => {
-    let pc: RTCPeerConnection | null | undefined = pcs.current[sender];
-    
-    // Si recibimos una oferta (offer), significa que se inicia una nueva negociación.
-    // Descartamos cualquier conexión vieja o rota con ese peer para empezar de cero.
-    if (pc && signal.sdp && signal.sdp.type === "offer") {
-      cleanupPeer(sender);
-      pc = null;
-    }
-
-    if (!pc) {
-      addLog(`[P2P] Initializing connection response to: ${sender.substring(0, 8)}...`, "info");
-      const newPc = new RTCPeerConnection({
-        iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
-      });
-      pc = newPc;
-      pcs.current[sender] = newPc;
-
-      newPc.onconnectionstatechange = () => {
-        const state = newPc.connectionState;
-        if (state === "disconnected" || state === "failed" || state === "closed") {
-          addLog(`[P2P] Connection with ${sender.substring(0, 8)} changed to ${state}. Cleaning up.`, "warning");
-          cleanupPeer(sender);
-        }
-      };
-
-      newPc.oniceconnectionstatechange = () => {
-        const state = newPc.iceConnectionState;
-        if (state === "disconnected" || state === "failed" || state === "closed") {
-          addLog(`[P2P] ICE connection with ${sender.substring(0, 8)} changed to ${state}. Cleaning up.`, "warning");
-          cleanupPeer(sender);
-        }
-      };
-
-      newPc.onicecandidate = (event) => {
-        if (event.candidate && ws.current) {
-          ws.current.send(JSON.stringify({
-            type: "signal",
-            target: sender,
-            signal: { candidate: event.candidate }
-          }));
-        }
-      };
-
-      newPc.ondatachannel = (event) => {
-        addLog(`[P2P] Received remote sync data channel from ${sender.substring(0, 8)}`, "success");
-        setupDataChannel(sender, event.channel);
-        dataChannels.current[sender] = event.channel;
-      };
-    }
-
-    if (!pc) return;
-
-    try {
-      if (signal.sdp) {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-        if (signal.sdp.type === "offer") {
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          if (ws.current) {
-            ws.current.send(JSON.stringify({
-              type: "signal",
-              target: sender,
-              signal: { sdp: answer }
-            }));
-          }
-        }
-
-        // Process any queued candidates
-        const queue = pendingCandidates.current[sender] || [];
-        for (const candidate of queue) {
-          try {
-            await pc.addIceCandidate(new RTCIceCandidate(candidate));
-          } catch (e) {
-            console.error("Error applying queued candidate:", e);
-          }
-        }
-        delete pendingCandidates.current[sender];
-      } else if (signal.candidate) {
-        if (pc.remoteDescription && pc.remoteDescription.type) {
-          await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
-        } else {
-          if (!pendingCandidates.current[sender]) {
-            pendingCandidates.current[sender] = [];
-          }
-          pendingCandidates.current[sender].push(signal.candidate);
-        }
-      }
-    } catch (err) {
-      console.error("Error setting signaling message:", err);
-      delete pendingCandidates.current[sender];
-    }
-  };
-
-  const sendInventory = (dc: RTCDataChannel, targetGeohash: string) => {
-    if (!targetGeohash || dc.readyState !== "open") return;
-    const signatures = filterSignaturesByGeohash(localGraffitisRef.current, targetGeohash, 5);
-    const msg: InventoryMessage = {
-      type: "inventory",
-      geohash: targetGeohash,
-      signatures
-    };
-    try {
-      dc.send(JSON.stringify(msg));
-      addLog(`[P2P] Sent inventory (${signatures.length} signatures) to peer.`, "info");
-    } catch (err) {
-      console.error("Error sending inventory:", err);
-    }
-  };
-
-  const broadcastInventory = (targetGeohash: string) => {
-    if (!targetGeohash) return;
-    const signatures = filterSignaturesByGeohash(localGraffitisRef.current, targetGeohash, 5);
-    const msg: InventoryMessage = {
-      type: "inventory",
-      geohash: targetGeohash,
-      signatures
-    };
-    const payload = JSON.stringify(msg);
-    Object.values(dataChannels.current).forEach(dc => {
-      if (dc.readyState === "open") {
-        try {
-          dc.send(payload);
-        } catch (err) {
-          console.error("Error broadcasting inventory:", err);
-        }
-      }
-    });
-  };
-
-  // Broadcast inventory when geohash/viewport changes
-  useEffect(() => {
-    if (geohash) {
-      broadcastInventory(geohash);
-    }
-  }, [geohash]);
-
-  const setupDataChannel = (peerId: string, dc: RTCDataChannel) => {
-    const onOpenHandler = () => {
-      addLog(`[P2P] Channel active with peer: ${peerId.substring(0, 8)}`, "success");
-      const currentGeohash = geohashRef.current;
-      if (currentGeohash) {
-        sendInventory(dc, currentGeohash);
-      }
-    };
-
-    if (dc.readyState === "open") {
-      onOpenHandler();
-    } else {
-      dc.onopen = onOpenHandler;
-    }
-
-    dc.onclose = () => {
-      addLog(`[P2P] Channel closed with peer: ${peerId.substring(0, 8)}`, "warning");
-      cleanupPeer(peerId);
-    };
-
-    dc.onmessage = (event) => {
-      try {
-        let data: any;
-        try {
-          data = JSON.parse(event.data);
-        } catch {
-          console.warn(`[P2P] Malformed JSON received from peer ${peerId}`);
-          return;
-        }
-
-        if (!data || typeof data !== "object") {
-          console.warn(`[P2P] Discarding non-object message from peer ${peerId}`);
-          return;
-        }
-
-        if (data.type === "inventory") {
-          // Step 2: Compare incoming signatures with local collection and request missing
-          if (typeof data.geohash !== "string" || !data.geohash || !Array.isArray(data.signatures)) {
-            console.warn(`[P2P] Discarding invalid inventory from peer ${peerId}`);
-            return;
-          }
-          const localSigs = new Set<string>();
-          for (const g of localGraffitisRef.current) {
-            if (g?.header?.signature) localSigs.add(g.header.signature);
-          }
-          for (const g of remoteGraffitisRef.current) {
-            if (g?.header?.signature) localSigs.add(g.header.signature);
-          }
-
-          const missing = diffInventory(data.signatures, localSigs);
-          if (missing.length > 0) {
-            dc.send(JSON.stringify({
-              type: "request_missing",
-              signatures: missing
-            }));
-            addLog(`[P2P] Requested ${missing.length} missing messages from peer ${peerId.substring(0, 8)}.`, "info");
-          } else {
-            addLog(`[P2P] Inventory matching: no missing messages from peer ${peerId.substring(0, 8)}.`, "info");
-          }
-        } else if (data.type === "request_missing") {
-          // Step 3: Deliver only requested messages
-          if (!Array.isArray(data.signatures)) {
-            console.warn(`[P2P] Discarding request_missing with non-array signatures from peer ${peerId}`);
-            return;
-          }
-          const allAvailable = [...localGraffitisRef.current, ...remoteGraffitisRef.current];
-          const requested = findGraffitisBySignatures(allAvailable, data.signatures);
-          dc.send(JSON.stringify({
-            type: "sync_response",
-            messages: requested
-          }));
-          addLog(`[P2P] Sent ${requested.length} requested messages to peer ${peerId.substring(0, 8)}.`, "info");
-        } else if (data.type === "request_sync") {
-          // Backwards compatibility with legacy request_sync
-          if (typeof data.geohash !== "string" || !data.geohash) {
-            console.warn(`[P2P] Discarding request_sync with invalid geohash from peer ${peerId}`);
-            return;
-          }
-          const targetPrefix = data.geohash.substring(0, 5);
-          const filtered = localGraffitisRef.current.filter(g => 
-            g && getMessageGeohash(g).startsWith(targetPrefix)
-          );
-          dc.send(JSON.stringify({
-            type: "sync_response",
-            messages: filtered
-          }));
-          addLog(`[P2P] Sent ${filtered.length} local messages to peer.`, "info");
-        } else if (data.type === "sync_response") {
-          const incoming = data.messages || data.graffitis;
-          if (!Array.isArray(incoming)) {
-            console.warn(`[P2P] Discarding sync_response with non-array messages from peer ${peerId}`);
-            return;
-          }
-          let addedCount = 0;
-          const newlyAdded: any[] = [];
-          
-          setRemoteGraffitis(prev => {
-            const existingSigs = new Set<string>();
-            for (const g of prev) {
-              if (g?.header?.signature) existingSigs.add(g.header.signature);
-            }
-            for (const g of localGraffitisRef.current) {
-              if (g?.header?.signature) existingSigs.add(g.header.signature);
-            }
-
-            const newValidGraffitis = processIncomingGraffitis(incoming, existingSigs);
-            addedCount = newValidGraffitis.length;
-            newlyAdded.push(...newValidGraffitis);
-            return [...prev, ...newValidGraffitis];
-          });
-
-          // Persist verified incoming messages to IndexedDB (Pillar 4)
-          if (newlyAdded.length > 0) {
-            saveMessages(newlyAdded).catch(err => {
-              console.error("Error persisting incoming messages to IndexedDB:", err);
-            });
-          }
-
-          if (addedCount > 0) {
-            addLog(`[P2P] Synced ${addedCount} new messages from peer!`, "success");
-          } else {
-            addLog("[P2P] Sync finished (no new messages found).", "info");
-          }
-        } else {
-          console.warn(`[P2P] Discarded unexpected message type '${data.type}' from peer ${peerId}`);
-        }
-      } catch (err) {
-        console.error("Error processing P2P message:", err);
-      }
-    };
-  };
-
-  // 5. Add / Create new Graffiti (Write & Sign in browser)
   const handleCreateGraffiti = async () => {
-    if (!newGraffitiContent.trim()) return;
-    if (!publicKey || !secretKey) {
-      addLog("Cryptographic keys missing. Please generate/import keys.", "danger");
-      return;
-    }
+    const client = clientRef.current;
+    if (!newGraffitiContent.trim() || !client) return;
 
     const targetTimestamp = getTargetTimestamp();
-    const kp = loadKeyPair(secretKey);
-
-    const messageToSign = {
-      version: "1.0",
-      header: {
-        type: "PUBLIC",
-        owner_pk: null,
-        author_pk: publicKey,
-        parent_signature: replyingTo ? replyingTo.header.signature : null,
-      },
-      anchor: {
-        timestamp: targetTimestamp,
+    try {
+      const signedMsg = await client.publish({
+        lat: activeComposerCoords[0],
+        lon: activeComposerCoords[1],
         geohash: activeComposerGeohash,
-        coordinates: {
-          lat: Number(activeComposerCoords[0].toFixed(6)),
-          lon: Number(activeComposerCoords[1].toFixed(6))
-        },
-        proof: {
-          type: "GPS",
-          data: `${activeComposerCoords[0].toFixed(6)},${activeComposerCoords[1].toFixed(6)}`
-        }
-      },
-      content: {
-        text: newGraffitiContent
+        text: newGraffitiContent,
+        parentSignature: replyingTo ? replyingTo.header.signature : null,
+        timestamp: targetTimestamp,
+      });
+
+      if (folderHandle) {
+        await writeMessageToLocalFolder(signedMsg);
       }
-    };
-
-    const signingString = canonicalStringify(messageToSign);
-    const signingBytes = utf8ToBytes(signingString);
-    const sigBytes = nacl.sign.detached(signingBytes, kp.secretKey);
-    const signatureHex = toHex(sigBytes);
-
-    const fullySignedMessage = {
-      ...messageToSign,
-      header: {
-        ...messageToSign.header,
-        signature: signatureHex
-      }
-    };
-
-    await saveAndSeedMessage(fullySignedMessage);
-    setCoords(activeComposerCoords);
-    setGeohash(activeComposerGeohash);
-    setNewGraffitiContent("");
-    setReplyingTo(null);
-    const dateFormatted = new Date(targetTimestamp * 1000).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" });
-    addLog(`Created and signed space-time message for: ${dateFormatted}!`, "success");
-
-    Object.values(dataChannels.current).forEach(dc => {
-      if (dc.readyState === "open") {
-        dc.send(JSON.stringify({
-          type: "sync_response",
-          messages: [fullySignedMessage]
-        }));
-      }
-    });
+      syncMessagesFromClient(client);
+      setCoords(activeComposerCoords);
+      setGeohash(activeComposerGeohash);
+      setNewGraffitiContent("");
+      setReplyingTo(null);
+      const dateFormatted = new Date(targetTimestamp * 1000).toLocaleString("es-AR", {
+        dateStyle: "short",
+        timeStyle: "short",
+      });
+      addLog(`Created and signed space-time message for: ${dateFormatted}!`, "success");
+    } catch (err: any) {
+      addLog(`Error al publicar mensaje: ${err.message}`, "danger");
+    }
   };
 
   const toggleTrust = async (authorPk: string) => {
+    const client = clientRef.current;
+    if (!client) return;
     const isCurrentlyTrusted = trustedAuthors.includes(authorPk);
-    const updated = isCurrentlyTrusted 
-      ? trustedAuthors.filter(pk => pk !== authorPk) 
-      : [...trustedAuthors, authorPk];
-    setTrustedAuthors(updated);
-    localStorage.setItem("handshake_trust", JSON.stringify(updated));
-
-    try {
-      if (isCurrentlyTrusted) {
-        await deleteContact(authorPk);
-      } else {
-        await saveContact({
-          public_key: authorPk,
-          alias: authorPk.substring(0, 8),
-          added_at: Date.now()
-        });
-      }
-    } catch (err: any) {
-      console.error("Error updating contact in IndexedDB:", err);
+    if (isCurrentlyTrusted) {
+      await client.untrustPeer(authorPk);
+    } else {
+      await client.trustPeer(authorPk, authorPk.substring(0, 8));
     }
-
+    setTrustedAuthors(client.getTrustedPeers());
     addLog(
-      isCurrentlyTrusted 
-        ? `Removed author ${authorPk.substring(0,8)} from trust network.` 
-        : `Handshaked & Trusted author ${authorPk.substring(0,8)}!`, 
+      isCurrentlyTrusted
+        ? `Removed author ${authorPk.substring(0, 8)} from trust network.`
+        : `Handshaked & Trusted author ${authorPk.substring(0, 8)}!`,
       "success"
     );
   };
 
   const handleTogglePin = async (signature: string) => {
-    if (!signature) return;
-    const isCurrentlyPinned = pinnedSignatures.has(signature);
-    const nextState = !isCurrentlyPinned;
-
-    setPinnedSignatures(prev => {
-      const next = new Set(prev);
-      if (nextState) {
-        next.add(signature);
-      } else {
-        next.delete(signature);
-      }
-      return next;
-    });
-
-    setLocalGraffitis(prev => prev.map(g => (g.header?.signature === signature ? { ...g, is_pinned: nextState ? 1 : 0 } : g)));
-    setRemoteGraffitis(prev => prev.map(g => (g.header?.signature === signature ? { ...g, is_pinned: nextState ? 1 : 0 } : g)));
-
+    const client = clientRef.current;
+    if (!signature || !client) return;
+    const nextState = !pinnedSignatures.has(signature);
     try {
-      await dbTogglePin(signature, nextState);
-      addLog(nextState ? "Mensaje fijado en tu memoria local (IndexedDB)." : "Mensaje desfijado.", "info");
+      if (nextState) {
+        await client.pin(signature);
+      } else {
+        await client.unpin(signature);
+      }
+      syncMessagesFromClient(client);
+      addLog(
+        nextState ? "Mensaje fijado en tu memoria local (IndexedDB)." : "Mensaje desfijado.",
+        "info"
+      );
     } catch (err: any) {
-      console.error("Error toggling pin in IndexedDB:", err);
       addLog(`Error al fijar/desfijar mensaje: ${err.message}`, "danger");
     }
   };
@@ -1122,54 +531,39 @@ export default function App() {
     addLog(`Centering map on selected message: ${targetCoords[0].toFixed(5)}, ${targetCoords[1].toFixed(5)}`, "info");
   };
 
-  const saveAndSeedMessage = async (graf: any) => {
-    // 1. Always persist to IndexedDB (Local-First Sovereign Storage - Pillar 4)
+  const writeMessageToLocalFolder = async (msg: any) => {
+    if (!folderHandle) return;
     try {
-      await saveMessage({ ...graf, is_local: true });
-    } catch (err: any) {
-      console.error("Error saving message to IndexedDB:", err);
-    }
-
-    setLocalGraffitis(prev => {
-      if (prev.some(g => g.header.signature === graf.header.signature)) return prev;
-      return [...prev, graf];
-    });
-    setRemoteGraffitis(prev => prev.filter(g => g.header.signature !== graf.header.signature));
-
-    if (!folderHandle) {
-      addLog("Mensaje persistido en almacenamiento local soberano (IndexedDB).", "success");
-      return;
-    }
-
-    try {
-      const grafTs = getMessageTimestamp(graf);
-      const grafGh = getMessageGeohash(graf);
-      const dt = new Date(grafTs * 1000);
-      const epoch = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`; // YYYY-MM
-      const baseStr = `${grafGh}:${epoch}`;
-      const data = new TextEncoder().encode(baseStr);
+      const msgTs = getMessageTimestamp(msg);
+      const msgGh = getMessageGeohash(msg);
+      const dt = new Date(msgTs * 1000);
+      const epoch = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+      const data = new TextEncoder().encode(`${msgGh}:${epoch}`);
       const hashBuffer = await crypto.subtle.digest("SHA-1", data);
-      const infoHashHex = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, "0")).join("");
-      
-      // Get or create info_hash subdirectory
+      const infoHashHex = Array.from(new Uint8Array(hashBuffer))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
       const subDirHandle = await folderHandle.getDirectoryHandle(infoHashHex, { create: true });
-      const filename = `${grafTs}_${graf.header.author_pk.substring(0, 8)}.msg`;
-      
+      const filename = `${msgTs}_${msg.header.author_pk.substring(0, 8)}.msg`;
       const fileHandle = await subDirHandle.getFileHandle(filename, { create: true });
       const writable = await fileHandle.createWritable();
-      await writable.write(JSON.stringify(graf, null, 2));
+      await writable.write(JSON.stringify(msg, null, 2));
       await writable.close();
-      
-      // Update state
-      setLocalGraffitis(prev => {
-        if (prev.some(g => g.header.signature === graf.header.signature)) return prev;
-        return [...prev, graf];
-      });
-      setRemoteGraffitis(prev => prev.filter(g => g.header.signature !== graf.header.signature));
-      
       addLog(`Mensaje guardado en carpeta local y seedeando: ${filename}`, "success");
     } catch (err: any) {
       addLog(`Error al guardar mensaje en carpeta local: ${err.message}`, "danger");
+    }
+  };
+
+  const saveAndSeedMessage = async (msg: any) => {
+    const client = clientRef.current;
+    if (!client) return;
+    await client.ingestExternalMessage(msg, { isLocal: true, skipVerification: true });
+    syncMessagesFromClient(client);
+    if (folderHandle) {
+      await writeMessageToLocalFolder(msg);
+    } else {
+      addLog("Mensaje persistido en almacenamiento local soberano (IndexedDB).", "success");
     }
   };
 
