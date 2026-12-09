@@ -213,3 +213,34 @@ curl -fsS http://127.0.0.1:8001/healthz
 3. **Cloudflare DNS & Origin Rule:** Point `handshake.cacrespo.xyz` (proxied) to the VPS IP, enable WebSockets in Cloudflare Network settings, and configure an Origin Rule routing `handshake.cacrespo.xyz` traffic to destination port `8001`.
 4. **End-to-End Verification:** Open `https://handshake.cacrespo.xyz` from two distinct networks (e.g. Wi-Fi + 4G/5G), verify `wss://handshake.cacrespo.xyz/ws/tracker/` connects cleanly, and publish a message to verify direct WebRTC P2P sync.
 
+---
+
+## 7. Optional 24/7 Headless Community Seeder Peer
+
+Under **Invariant 4**, persistence is emergent across sovereign peers. Communities that want continuous availability during quiet hours (without adding centralized storage to the Space-Time Tracker — preserving **Invariant 3**) can optionally run the headless seeder peer (`src/strata/seeder/`).
+
+The seeder is a regular sovereign client with its own portable `.key` Ed25519 identity, connecting to the Tracker via WebSocket and exchanging verified messages over direct WebRTC DataChannels (`handshake-sync`) with browser and native peers.
+
+### Run Locally via CLI
+
+```bash
+# Install optional seeder runtime dependencies (websockets + aiortc)
+uv sync --extra seeder
+
+# Start seeding chosen Geohash cells (e.g., Hurlingham cells 69y6z and 69y7b)
+uv run strata-seeder \
+  --tracker-url wss://handshake.cacrespo.xyz/ws/tracker/ \
+  --geohashes 69y6z,69y7b \
+  --max-messages 5000 \
+  --retention-days 30 \
+  --max-per-author-per-epoch 100 \
+  --key-file ./seeder-data/seeder.key \
+  --db-path ./seeder-data/seeder.duckdb
+```
+
+### Run via Docker Compose
+
+```bash
+docker compose -f docker-compose.seeder.yml up -d --build
+```
+

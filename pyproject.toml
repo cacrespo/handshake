@@ -29,6 +29,13 @@ build-backend = "hatchling.build"
 
 [project.scripts]
 strata = "strata.cli:app"
+strata-seeder = "strata.seeder.cli:run"
+
+[project.optional-dependencies]
+seeder = [
+    "aiortc>=1.9.0",
+    "websockets>=14.0",
+]
 
 [tool.ruff]
 line-length = 100

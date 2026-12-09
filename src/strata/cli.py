@@ -272,6 +272,10 @@ def node(
 agent_app = typer.Typer(help="Autonomous agents for Handshake")
 app.add_typer(agent_app, name="agent")
 
+from strata.seeder.cli import seeder_app  # noqa: E402
+
+app.add_typer(seeder_app, name="seeder")
+
 
 @agent_app.command("news-crawl")
 def news_crawl(

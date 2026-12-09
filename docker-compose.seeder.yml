@@ -1,0 +1,32 @@
+# =============================================================================
+# Optional 24/7 Headless Community Seeder Peer (Issue #61)
+#
+# Anyone (a neighbor, community portal, or local organization) can voluntarily
+# run a sovereign seeder peer for their chosen Geohash cells without adding any
+# centralized persistence to the Space-Time Tracker (Invariant 3).
+#
+# Example below seeds Hurlingham cells `69y6z` and `69y7b` against the public
+# Handshake Tracker.
+# =============================================================================
+
+services:
+  handshake-seeder:
+    build:
+      context: .
+      dockerfile: Dockerfile.seeder
+    container_name: handshake-community-seeder
+    restart: unless-stopped
+    environment:
+      HANDSHAKE_TRACKER_URL: "${HANDSHAKE_TRACKER_URL:-wss://handshake.cacrespo.xyz/ws/tracker/}"
+      HANDSHAKE_SEEDER_GEOHASHES: "${HANDSHAKE_SEEDER_GEOHASHES:-69y6z,69y7b}"
+      HANDSHAKE_SEEDER_MAX_MESSAGES: "${HANDSHAKE_SEEDER_MAX_MESSAGES:-5000}"
+      HANDSHAKE_SEEDER_RETENTION_DAYS: "${HANDSHAKE_SEEDER_RETENTION_DAYS:-30}"
+      HANDSHAKE_SEEDER_MAX_PER_AUTHOR_PER_EPOCH: "${HANDSHAKE_SEEDER_MAX_PER_AUTHOR_PER_EPOCH:-100}"
+      HANDSHAKE_SEEDER_KEY_FILE: "/data/seeder.key"
+      HANDSHAKE_SEEDER_DB_PATH: "/data/seeder.duckdb"
+      HANDSHAKE_SEEDER_ORIGIN: "${HANDSHAKE_SEEDER_ORIGIN:-https://handshake.cacrespo.xyz}"
+    volumes:
+      - seeder_data:/data
+
+volumes:
+  seeder_data:
