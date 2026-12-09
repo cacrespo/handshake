@@ -126,3 +126,8 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+
+# Compiled frontend SPA bundle directory served by Daphne in production containers (Issue #20)
+WEB_DIST_DIR = Path(
+    os.environ.get("HANDSHAKE_WEB_DIST_DIR", str(BASE_DIR.parent / "web" / "dist"))
+)

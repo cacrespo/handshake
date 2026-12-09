@@ -1,0 +1,27 @@
+services:
+  handshake-tracker:
+    image: lvccrespo/handshake:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: handshake-tracker
+    restart: unless-stopped
+    ports:
+      # Isolated on host port 8001 to avoid collision with main site on 8000
+      - "8001:8000"
+    environment:
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:-change-me-in-production}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-handshake.cacrespo.xyz,localhost,127.0.0.1}"
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-https://handshake.cacrespo.xyz,https://hurlingham.xyz}"
+      TRACKER_MAX_CELLS: "${TRACKER_MAX_CELLS:-9}"
+      TRACKER_REGISTER_RATE_LIMIT: "${TRACKER_REGISTER_RATE_LIMIT:-20}"
+      TRACKER_SIGNAL_RATE_LIMIT: "${TRACKER_SIGNAL_RATE_LIMIT:-180}"
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

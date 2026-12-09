@@ -174,3 +174,42 @@ CREATE TABLE IF NOT EXISTS trusted_handshakes (
          LIMIT :purge_count
      );
    ```
+
+---
+
+## 6. Production Container Deployment (Tracker + Web SPA)
+
+Handshake ships a multi-stage [`Dockerfile`](../Dockerfile) and [`docker-compose.yml`](../docker-compose.yml) that bundle the compiled Vite Web Client and the hardened Django Channels / Daphne ASGI Space-Time Tracker into a single container while strictly preserving **Invariant 3** (zero centralized message persistence).
+
+### Build & Run Locally via Docker
+
+```bash
+# Build the multi-stage image (Node 22 frontend build + Python 3.13/uv Daphne runtime)
+docker compose build
+
+# Start on host port 8001 -> container ASGI port 8000
+DJANGO_SECRET_KEY="$(openssl rand -hex 32)" docker compose up -d
+
+# Verify operational health
+curl -fsS http://127.0.0.1:8001/healthz
+```
+
+### Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DJANGO_DEBUG` | `false` (container) | Disables Django debug mode in production. |
+| `DJANGO_SECRET_KEY` | *(required in prod)* | Secret signing key for Django internals. |
+| `ALLOWED_HOSTS` | `handshake.cacrespo.xyz,localhost,127.0.0.1` | Comma-separated hostnames accepted by ASGI/HTTP. |
+| `ALLOWED_ORIGINS` | `https://handshake.cacrespo.xyz,https://hurlingham.xyz` | Comma-separated origins allowed for HTTP CORS and WebSocket `Origin` checks. |
+| `TRACKER_MAX_CELLS` | `9` | Max Geohash cells a single peer may subscribe to simultaneously. |
+| `TRACKER_REGISTER_RATE_LIMIT` | `20` | Max `register` events per client per 60s window. |
+| `TRACKER_SIGNAL_RATE_LIMIT` | `180` | Max WebRTC `signal` forwards per peer per 60s window. |
+
+### Reference VPS + Cloudflare + Watchtower Topology
+
+1. **Docker Hub / Watchtower:** Build and push `lvccrespo/handshake:latest`; `docker-compose.yml` carries `com.centurylinklabs.watchtower.enable=true` for automatic rolling updates.
+2. **Isolated Host Port:** Maps `8001:8000` on the VPS so it coexists cleanly with other web services on port `8000`.
+3. **Cloudflare DNS & Origin Rule:** Point `handshake.cacrespo.xyz` (proxied) to the VPS IP, enable WebSockets in Cloudflare Network settings, and configure an Origin Rule routing `handshake.cacrespo.xyz` traffic to destination port `8001`.
+4. **End-to-End Verification:** Open `https://handshake.cacrespo.xyz` from two distinct networks (e.g. Wi-Fi + 4G/5G), verify `wss://handshake.cacrespo.xyz/ws/tracker/` connects cleanly, and publish a message to verify direct WebRTC P2P sync.
+
